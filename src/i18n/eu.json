@@ -234,5 +234,11 @@
         "cmd_description_set_option": "Konfiguratu bot-aren aukerak (soilik bot-aren kudeatzaileak)",
         "cmd_description_user_info": "Ikusi/aldatu erabiltzaileen informazioa (soilik bot-aren kudeatzaileak)",
         "usage_in_channel_or_group_prompt_html": "<b>Kanal/taldeko erabilera:</b>\n1. Gehitu bot-a zure kanal/taldera.\n2a. Bidali komandoak zuzenean <b>kanal/taldera</b>.\n2b. Bestela, honelako komandoak bidaltzea daukazu <code>/sub @erabiltzaileizena https://example.com</code> edo <code>/sub -10010000000000 https://example.com</code> <b>bot-arekin duzun txat pribatuan</b>.\n(kanal/taldearen erabiltzaile izena izango litzateke <code>@erabiltzaileizena</code>, <code>@</code> beharrezkoa da; kanal/taldearen IDa litzateke <code>-10010000000000</code>, <code>-100</code> hasi behar da)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }

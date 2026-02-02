@@ -188,6 +188,12 @@
         "set_hashtags_success_cleared": "The custom hashtags of the subscription has been cleared.",
         "set_hashtags_failure_too_many": "Too many hashtags. Please remove some hashtags and retry."
     },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
+    },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "Command usage: <code>/test RSS_URL entry_start_number(optional) entry_end_number(optional)</code>",
         "cmd_set_option_usage_prompt_html": "Command usage: <code>/set_option key value</code>",

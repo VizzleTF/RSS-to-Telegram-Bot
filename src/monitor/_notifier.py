@@ -15,16 +15,25 @@
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
-from typing import Sequence, MutableMapping, Union, Final, ClassVar, Optional, Any, Callable, Awaitable
 
 import asyncio
-from collections import defaultdict, Counter
+from collections import Counter, defaultdict
+from traceback import format_exc
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    ClassVar,
+    Final,
+    MutableMapping,
+    Optional,
+    Sequence,
+    Union,
+)
+
 from telethon import hints
 from telethon.errors import BadRequestError
-from traceback import format_exc
 
-from ._common import logger, TIMEOUT
-from ._stat import NotifierStat
 from .. import db, env, web
 from ..command import inner
 from ..command.utils import default_leave_chat_helper, escape_html
@@ -34,7 +43,9 @@ from ..helpers.bg import bg
 from ..helpers.pipeline import SameFuncPipelineContextManager, StopPipeline
 from ..helpers.timeout import BatchTimeout
 from ..i18n import i18n
-from ..parsing.post import get_post_from_entry, Post
+from ..parsing.post import Post, get_post_from_entry
+from ._common import TIMEOUT, logger
+from ._stat import NotifierStat
 
 null_ctx_obj: Final[nullcontext] = nullcontext()
 
@@ -43,24 +54,30 @@ class Notifier:
     _stat: ClassVar[NotifierStat] = NotifierStat()
 
     # it may cause memory leak, but they are too small that leaking thousands of that is still not a big deal!
-    _on_blocked_lock_bucket: ClassVar[dict[int, asyncio.Lock]] = defaultdict(asyncio.Lock)
+    _on_blocked_lock_bucket: ClassVar[dict[int, asyncio.Lock]] = defaultdict(
+        asyncio.Lock
+    )
     _user_blocked_counter: ClassVar[Counter] = Counter()
 
     def __init__(
-            self,
-            feed: db.Feed,
-            subs: Sequence[db.Sub],
-            entries: Optional[Sequence[MutableMapping]] = None,
-            reason: Optional[Union[web.WebError, str]] = None,
-            on_blocked_cb: Callable[[hints.EntityLike], Awaitable[None]] = default_leave_chat_helper,
+        self,
+        feed: db.Feed,
+        subs: Sequence[db.Sub],
+        entries: Optional[Sequence[MutableMapping]] = None,
+        reason: Optional[Union[web.WebError, str]] = None,
+        on_blocked_cb: Callable[
+            [hints.EntityLike], Awaitable[None]
+        ] = default_leave_chat_helper,
     ):
         if entries is not None and reason is not None:
-            raise ValueError('entries and reason cannot be set at the same time')
+            raise ValueError("entries and reason cannot be set at the same time")
         self._feed: Final[db.Feed] = feed
         self._subs: Final[set[db.Sub]] = set(subs)
         self._entries: Final[Optional[Sequence[MutableMapping]]] = entries
         self._reason: Final[Optional[Union[web.WebError, str]]] = reason
-        self._on_blocked_cb: Callable[[hints.EntityLike], Awaitable[None]] = on_blocked_cb
+        self._on_blocked_cb: Callable[[hints.EntityLike], Awaitable[None]] = (
+            on_blocked_cb
+        )
 
         self._entry_count: Final[int] = len(entries) if entries is not None else 0
         self._sub_count: Final[int] = len(subs)
@@ -77,7 +94,7 @@ class Notifier:
         self._raise_stop_pipeline_after_leave_chat: bool = False
 
     def _describe_subtask(self, sub: db.Sub, *_, **__) -> str:
-        return f'{sub.id} (feed: {sub.feed_id}, user: {sub.user_id}): {self._feed.link}'
+        return f"{sub.id} (feed: {sub.feed_id}, user: {sub.user_id}): {self._feed.link}"
 
     def _on_subtask_notified(self, *_, **__):
         self._stat.notified()
@@ -88,42 +105,48 @@ class Notifier:
     def _on_subtask_canceled(self, err: BaseException, sub: db.Sub, *_, **__):
         self._stat.cancelled()
         logger.error(
-            f'Notifier subtask failed due to CancelledError: {self._describe_subtask(sub)}',
+            f"Notifier subtask failed due to CancelledError: {self._describe_subtask(sub)}",
             exc_info=err,
         )
 
     def _on_subtask_unknown_error(self, err: BaseException, sub: db.Sub, *_, **__):
         self._stat.unknown_error()
         logger.error(
-            f'Notifier subtask failed due to an unknown error: {self._describe_subtask(sub)}',
+            f"Notifier subtask failed due to an unknown error: {self._describe_subtask(sub)}",
             exc_info=err,
         )
 
     def _on_subtask_timeout(self, err: BaseException, sub: db.Sub, *_, **__):
         self._stat.timeout()
         logger.error(
-            f'Notifier subtask timed out after {TIMEOUT}s: {self._describe_subtask(sub)}',
+            f"Notifier subtask timed out after {TIMEOUT}s: {self._describe_subtask(sub)}",
             exc_info=err,
         )
 
-    def _on_subtask_timeout_unknown_error(self, err: BaseException, sub: db.Sub, *_, **__):
+    def _on_subtask_timeout_unknown_error(
+        self, err: BaseException, sub: db.Sub, *_, **__
+    ):
         self._stat.timeout_unknown_error()
         logger.error(
-            f'Notifier subtask timed out after {TIMEOUT}s and caused an unknown error: {self._describe_subtask(sub)}',
+            f"Notifier subtask timed out after {TIMEOUT}s and caused an unknown error: {self._describe_subtask(sub)}",
             exc_info=err,
         )
 
     def _on_notify_sub_with_entry_idx_finish(self, _any: Any, idx: int, *_, **__):
         self._posts_got_counter[idx] += 1
-        if self._posts_got_counter[idx] >= self._sub_count and self._cached_posts.get(idx):
+        if self._posts_got_counter[idx] >= self._sub_count and self._cached_posts.get(
+            idx
+        ):
             # Release references so that it can be garbage collected while some other posts are being notified.
             self._cached_posts[idx] = None
 
-    def _on_notify_sub_with_entry_idx_error(self, err: BaseException, idx: int, sub: db.Sub, *_, **__):
+    def _on_notify_sub_with_entry_idx_error(
+        self, err: BaseException, idx: int, sub: db.Sub, *_, **__
+    ):
         post = self._cached_posts.get(idx)
         link = post and post.link
         logger.error(
-            f'Error occurred while the notifier was sending {link} to sub {self._describe_subtask(sub)}',
+            f"Error occurred while the notifier was sending {link} to sub {self._describe_subtask(sub)}",
             exc_info=err,
         )
         self._on_notify_sub_with_entry_idx_finish(_any=None, idx=idx)
@@ -140,24 +163,32 @@ class Notifier:
 
         feed = self._feed
         entry = self._entries[idx]
-        link = entry.get('link')
+        link = entry.get("link")
         try:
             post = await get_post_from_entry(entry, feed.title, feed.link)
         except Exception as e:
-            logger.error(f'Failed to parse the post {link} (feed: {feed.link}) from entry:', exc_info=e)
+            logger.error(
+                f"Failed to parse the post {link} (feed: {feed.link}) from entry:",
+                exc_info=e,
+            )
             try:
                 error_message = Post(
-                    f'Something went wrong while parsing the post {link} (feed: {feed.link}). '
-                    f'Please check:<br><br>' + format_exc().replace('\n', '<br>'),
+                    f"Something went wrong while parsing the post {link} (feed: {feed.link}). "
+                    f"Please check:<br><br>" + format_exc().replace("\n", "<br>"),
                     feed_title=feed.title,
                     link=link,
                 )
-                await error_message.send_formatted_post(env.ERROR_LOGGING_CHAT, send_mode=2)
+                await error_message.send_formatted_post(
+                    env.ERROR_LOGGING_CHAT, send_mode=2
+                )
             except Exception as e:
-                logger.error(f'Failed to send parsing error message for {link} (feed: {feed.link}):', exc_info=e)
+                logger.error(
+                    f"Failed to send parsing error message for {link} (feed: {feed.link}):",
+                    exc_info=e,
+                )
                 await env.bot.send_message(
                     env.ERROR_LOGGING_CHAT,
-                    'A parsing error message cannot be sent, please check the logs.',
+                    "A parsing error message cannot be sent, please check the logs.",
                 )
             self._cached_posts[idx] = False
             return False
@@ -173,9 +204,9 @@ class Notifier:
 
     async def _notify_sub(self, sub: db.Sub) -> None:
         async with SameFuncPipelineContextManager[[int, db.Sub], None](
-                func=self._notify_sub_with_entry_idx,
-                on_success=self._on_notify_sub_with_entry_idx_finish,
-                on_error=self._on_notify_sub_with_entry_idx_error,
+            func=self._notify_sub_with_entry_idx,
+            on_success=self._on_notify_sub_with_entry_idx_finish,
+            on_error=self._on_notify_sub_with_entry_idx_error,
         ) as _notify_sub_with_entry_idx:
             for idx in range(self._entry_count):
                 _notify_sub_with_entry_idx(idx, sub)
@@ -192,20 +223,22 @@ class Notifier:
 
         _notify_sub: BatchTimeout[[db.Sub], None]
         async with BatchTimeout[[db.Sub], None](
-                func=self._notify_sub,
-                timeout=TIMEOUT,
-                loop=env.loop,
-                on_success=self._on_subtask_notified,
-                on_canceled=self._on_subtask_canceled,
-                on_error=self._on_subtask_unknown_error,
-                on_timeout=self._on_subtask_timeout,
-                on_timeout_error=self._on_subtask_timeout_unknown_error,
+            func=self._notify_sub,
+            timeout=TIMEOUT,
+            loop=env.loop,
+            on_success=self._on_subtask_notified,
+            on_canceled=self._on_subtask_canceled,
+            on_error=self._on_subtask_unknown_error,
+            on_timeout=self._on_subtask_timeout,
+            on_timeout_error=self._on_subtask_timeout_unknown_error,
         ) as _notify_sub:
             for sub in subs:
                 _notify_sub(sub)
             del sub
 
-        logger.debug(f'Notified {self._sub_count} subs: {self._feed.id}: {self._feed.link}')
+        logger.debug(
+            f"Notified {self._sub_count} subs: {self._feed.id}: {self._feed.link}"
+        )
 
     async def _deactivate_feed_and_notify_all(self) -> None:
         feed = self._feed
@@ -218,50 +251,54 @@ class Notifier:
             return
 
         user_id_lang_map: dict[int, str] = dict(
-            await db.User.filter(id__in={sub.user_id for sub in subs}).values_list('id', 'lang')
+            await db.User.filter(id__in={sub.user_id for sub in subs}).values_list(
+                "id", "lang"
+            )
         )
         lang_msg_body_map: dict[str, str] = {
-            lang: '\n'.join((
-                i18n[lang]['feed_deactivated_warn'],
+            lang: "\n".join(
                 (
+                    i18n[lang]["feed_deactivated_warn"],
                     (
-                        reason.i18n_message(lang)
-                        if isinstance(reason, web.WebError)
-                        else reason
-                    )
-                    if reason
-                    else ''
+                        (
+                            reason.i18n_message(lang)
+                            if isinstance(reason, web.WebError)
+                            else reason
+                        )
+                        if reason
+                        else ""
+                    ),
                 )
-            ))
+            )
             for lang in user_id_lang_map.values()
         }
 
         sub_count = len(subs)
-        feed_description = f'{feed.id}: {feed.link}'
+        feed_description = f"{feed.id}: {feed.link}"
         del reason
 
         _do_send: BatchTimeout[[db.Sub, str], None]
         async with BatchTimeout[[db.Sub, str], None](
-                func=self._do_send,
-                timeout=TIMEOUT,
-                loop=env.loop,
-                on_success=self._on_subtask_deactivated,
-                on_canceled=self._on_subtask_canceled,
-                on_error=self._on_subtask_unknown_error,
-                on_timeout=self._on_subtask_timeout,
-                on_timeout_error=self._on_subtask_timeout_unknown_error,
+            func=self._do_send,
+            timeout=TIMEOUT,
+            loop=env.loop,
+            on_success=self._on_subtask_deactivated,
+            on_canceled=self._on_subtask_canceled,
+            on_error=self._on_subtask_unknown_error,
+            on_timeout=self._on_subtask_timeout,
+            on_timeout_error=self._on_subtask_timeout_unknown_error,
         ) as _do_send:
             for sub in subs:
                 _do_send(
                     sub=sub,
                     post=(
-                            f'<a href="{feed.link}">{escape_html(sub.title or feed.title)}</a>\n' +
-                            lang_msg_body_map[user_id_lang_map[sub.user_id]]
-                    )
+                        f'<a href="{feed.link}">{escape_html(sub.title or feed.title)}</a>\n'
+                        + lang_msg_body_map[user_id_lang_map[sub.user_id]]
+                    ),
                 )
             del sub, subs, feed, user_id_lang_map, lang_msg_body_map
 
-        logger.debug(f'Deactivated {sub_count} subs: {feed_description}')
+        logger.debug(f"Deactivated {sub_count} subs: {feed_description}")
 
     async def _do_send(self, sub: db.Sub, post: Union[str, Post]) -> None:
         self._stat.start()
@@ -274,15 +311,25 @@ class Notifier:
         user_id = sub.user_id
         try:
             try:
-                await env.bot.get_input_entity(user_id)  # verify that the input entity can be gotten first
-            except ValueError:  # cannot get the input entity, the user may have banned the bot
+                await env.bot.get_input_entity(
+                    user_id
+                )  # verify that the input entity can be gotten first
+            except (
+                ValueError
+            ):  # cannot get the input entity, the user may have banned the bot
                 return await self._on_blocked(
                     user_id=user_id,
                     err_msg=type(EntityNotFoundError).__name__,
                 )
             try:
                 if isinstance(post, str):
-                    await env.bot.send_message(user_id, post, parse_mode='html', silent=not sub.notify)
+                    await env.bot.send_message(
+                        user_id,
+                        post,
+                        parse_mode="html",
+                        silent=not sub.notify,
+                        reply_to=sub.message_thread_id,
+                    )
                     return None
                 await post.send_formatted_post_according_to_sub(sub)
                 if self._user_blocked_counter[user_id]:  # reset the counter if success
@@ -290,30 +337,35 @@ class Notifier:
             except UserBlockedErrors as e:
                 return await self._on_blocked(user_id=user_id, err_msg=type(e).__name__)
             except BadRequestError as e:
-                if e.message == 'TOPIC_CLOSED':
+                if e.message == "TOPIC_CLOSED":
                     return await self._on_blocked(user_id=user_id, err_msg=e.message)
         except Exception as e:
-            logger.error(f'Failed to send {post.link} (feed: {post.feed_link}, user: {sub.user_id}):', exc_info=e)
+            logger.error(
+                f"Failed to send {post.link} (feed: {post.feed_link}, user: {sub.user_id}):",
+                exc_info=e,
+            )
             try:
                 error_message = Post(
-                    f'Something went wrong while sending this post (feed: {post.feed_link}, user: {sub.user_id}). '
-                    'Please check:<br><br>' + format_exc().replace('\n', '<br>'),
+                    f"Something went wrong while sending this post (feed: {post.feed_link}, user: {sub.user_id}). "
+                    "Please check:<br><br>" + format_exc().replace("\n", "<br>"),
                     title=post.title,
                     feed_title=post.feed_title,
                     link=post.link,
                     author=post.author,
                     feed_link=post.feed_link,
                 )
-                await error_message.send_formatted_post(env.ERROR_LOGGING_CHAT, send_mode=2)
+                await error_message.send_formatted_post(
+                    env.ERROR_LOGGING_CHAT, send_mode=2
+                )
             except Exception as e:
                 logger.error(
-                    f'Failed to send sending error message for {post.link} '
-                    f'(feed: {post.feed_link}, user: {sub.user_id}):',
+                    f"Failed to send sending error message for {post.link} "
+                    f"(feed: {post.feed_link}, user: {sub.user_id}):",
                     exc_info=e,
                 )
                 await env.bot.send_message(
                     env.ERROR_LOGGING_CHAT,
-                    'An sending error message cannot be sent, please check the logs.',
+                    "An sending error message cannot be sent, please check the logs.",
                 )
         return None
 
@@ -327,7 +379,7 @@ class Notifier:
                 return  # skip once
             # fail for 5 times, consider been banned
             del self._user_blocked_counter[user_id]
-            logger.error(f'User blocked ({err_msg}): {user_id}')
+            logger.error(f"User blocked ({err_msg}): {user_id}")
             await self._on_blocked_cb(user_id)
             if self._raise_stop_pipeline_after_leave_chat:
                 raise StopPipeline()
