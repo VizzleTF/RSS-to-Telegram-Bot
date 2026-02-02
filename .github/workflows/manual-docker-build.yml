@@ -4,24 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: 'Branch to build from'
+        description: "Branch to build from"
         required: true
-        default: 'dev'
+        default: "dev"
         type: string
       tag:
-        description: 'Docker image tag (leave empty for branch name)'
+        description: "Docker image tag (leave empty for branch name)"
         required: false
-        default: ''
+        default: ""
         type: string
       platforms:
-        description: 'Target platforms'
+        description: "Target platforms"
         required: true
-        default: 'linux/amd64,linux/arm64'
+        default: "linux/amd64,linux/arm64"
         type: choice
         options:
-          - 'linux/amd64'
-          - 'linux/arm64'
-          - 'linux/amd64,linux/arm64'
+          - "linux/amd64"
+          - "linux/arm64"
+          - "linux/amd64,linux/arm64"
 
 env:
   REGISTRY: ghcr.io
@@ -30,7 +30,7 @@ env:
 jobs:
   build:
     name: Build and push Docker image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
