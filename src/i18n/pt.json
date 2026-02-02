@@ -235,5 +235,11 @@
         "cmd_description_set_option": "Definir opções de bot (somente gerenciador de bot)",
         "cmd_description_user_info": "Exibir/modificar informações do usuário (somente gerenciador de bots)",
         "usage_in_channel_or_group_prompt_html": "<b>Utilização em canal/grupo:</b>\n1. Adicione o bot ao seu canal/grupo.\n2a. Enviar diretamente comandos <b>no canal/grupo</b>.\n2b. Ou em alternativa, pode enviar comandos como <code>/sub @username https://example.com</code> ou <code>/sub -10010000000000 https://example.com</code> <b>no chat privado com o bot</b>.\n(<code>@username</code> é o canal/grupo's username, <code>@</code> é necessário; <code>-10010000000000</code> é o canal/grupo's ID, deve começar com <code>-100</code>)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }

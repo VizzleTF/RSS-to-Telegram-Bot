@@ -235,5 +235,11 @@
         "cmd_description_set_option": "改機械人選項 (僅機械人管理員)",
         "cmd_description_user_info": "睇/改用户資料 (僅機械人管理員)",
         "usage_in_channel_or_group_prompt_html": "<b>喺台/谷入面嘅用法:</b>\n1. 將機械人加到台/谷入面。\n2a. 直接<b>喺台/谷入面</b>送出命令。\n2b. 或者，好似噉<b>喺同機械人嘅私人傾偈入面</b>送出命令: <code>/sub @username https://example.com</code> 或者 <code>/sub -10010000000000 https://example.com</code>。\n(<code>@username</code> 係台/谷嘅用户名，<code>@</code> 唔可以少；<code>-10010000000000</code> 係台/谷嘅 ID，一定要係 <code>-100</code> 打頭)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }

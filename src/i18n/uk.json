@@ -235,5 +235,11 @@
         "cmd_description_set_option": "Налаштувати бота (тільки для менеджерів бота)",
         "cmd_description_user_info": "Подивитися/Змінити користувача (тільки для менеджерів бота)",
         "usage_in_channel_or_group_prompt_html": "<b>Використання в каналі/групі:</b>\n1. Добавити бота до каналу/групи.\n2a. Напряму відсилай команду <b>в канал/групу</b>.\n2b. Альтернативно, ви можете надсилати такі команди, як <code>/sub @username https://example.com</code> або <code>/sub -10010000000000 https://example.com</code> <b>в приватний чат с ботом</b>.\n(<code>@username</code> назва каналу/групи, <code>@</code> необхідно; <code>-10010000000000</code> ID каналу/групи, повинен починатися з <code>-100</code>)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }

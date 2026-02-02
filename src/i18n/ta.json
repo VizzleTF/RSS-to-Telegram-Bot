@@ -235,5 +235,11 @@
         "cmd_description_set_option": "போட் விருப்பங்களை அமைக்கவும் (போட் மேலாளர் மட்டும்)",
         "cmd_description_user_info": "பயனர் தகவலைக் காண்க/மாற்றவும் (போட் மேலாளர் மட்டும்)",
         "usage_in_channel_or_group_prompt_html": "<b>சேனல்/குழுவில் பயன்பாடு:</b>\n1. உங்கள் சேனல்/குழுவில் போட் சேர்க்கவும்.\n2 அ. <b>சேனல்/குழுவில்</b>இல் நேரடியாகக் கட்டளைகளை அனுப்பவும்.\n2 பி. அல்லது மாற்றாக, நீங்கள் <code>/sub @username https://example.com</code> or <code>/sub -10010000000000 https://example.com</code> <b>in the private chat with the bot</b>.\n(<code>@username</code> is the channel/group's username, <code>@</code> is required; <code>-10010000000000</code> is the channel/group's ID, it must start with <code>-100</code>)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }

@@ -188,6 +188,12 @@
         "set_hashtags_success_cleared": "订阅的自定义 hashtag 已清除。",
         "set_hashtags_failure_too_many": "Hashtag 太多，请移除一些后重试。"
     },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "论坛话题…",
+        "cmd_set_topic_usage_prompt_html": "命令用法: <code>/set_topic 订阅编号 话题ID</code>\n\n注: <code>话题ID</code> 是论坛话题的ID。使用 <code>0</code> 清除话题设置（发送到通用话题）。\n您可以从话题URL获取话题ID，或通过转发话题中的消息获取。",
+        "set_topic_success": "订阅的论坛话题已设置为: ",
+        "set_topic_success_cleared": "论坛话题设置已清除。消息将发送到通用话题。"
+    },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "命令用法: <code>/test RSS_URL 条目编号起点(可选) 条目编号终点(可选)</code>",
         "cmd_set_option_usage_prompt_html": "命令用法: <code>/set_option 键 值</code>",

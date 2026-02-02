@@ -188,6 +188,12 @@
         "set_hashtags_success_cleared": "Свои хештеги для подписки очищены.",
         "set_hashtags_failure_too_many": "Слишком много хештегов. Пожалуйста, удалите парочку и пробуйте ещё раз."
     },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Топик форума…",
+        "cmd_set_topic_usage_prompt_html": "Использование команды: <code>/set_topic sub_id topic_id</code>\n\nВнимание: <code>topic_id</code> — это ID топика форума. Используйте <code>0</code> для сброса настройки (отправка в Основной топик).\nВы можете получить ID топика из URL топика или переслав сообщение из топика.",
+        "set_topic_success": "Топик форума для подписки установлен: ",
+        "set_topic_success_cleared": "Настройка топика сброшена. Сообщения будут отправляться в Основной топик."
+    },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "Использование команды: <code>/test ссылка_на_RSS номер_первого_материала (необязательно) номер_последнего_материала (необязательно)</code>",
         "cmd_set_option_usage_prompt_html": "Использование команды: <code>/set_option ключ значение</code>",

@@ -235,5 +235,11 @@
         "cmd_description_set_option": "Bot seçeneklerini ayarla (yalnızca bot yöneticisi)",
         "cmd_description_user_info": "Kullanıcı bilgilerini görüntüle/değiştir (yalnızca bot yöneticisi)",
         "usage_in_channel_or_group_prompt_html": "<b>Kanal/grupta kullanım:</b>\n1. Botu kanalınıza/grubunuza ekleyin.\n2a. Komutları doğrudan <b>kanala/gruba</b> gönderin.\n2b. Veya alternatif olarak, <b>botla özel sohbette</b> <code>/sub @username https://example.com</code> veya <code>/sub -1001000000000000000000000000 gibi komutlar https://example.com</code> gönderebilirsiniz.\n(<code>@username</code> kanalın/grubun kullanıcı adıdır, <code>@</code> gereklidir; <code>-10010000000000</code> kanalın/grubun kimliğidir, <code>-100</code> ile başlamalıdır)"
+    },
+    "l10n_cmd_set_topic": {
+        "set_custom_topic_button": "Forum topic…",
+        "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
+        "set_topic_success": "The forum topic for the subscription has been set to: ",
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
     }
 }
