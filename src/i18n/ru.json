@@ -196,6 +196,7 @@
         "require_topic": "Требовать топик",
         "require_topic_enabled": "Вкл (пропускать без топика)",
         "require_topic_disabled": "Выкл",
+        "set_default_topic_button": "Топик по умолчанию…",
         "set_default_topic_prompt": "Выберите топик по умолчанию для всех сообщений бота:",
         "set_default_topic_general": "Основной (без топика)",
         "set_default_topic_not_forum": "Этот чат не является форумом или бот не может получить список топиков.",

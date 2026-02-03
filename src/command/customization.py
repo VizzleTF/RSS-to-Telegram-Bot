@@ -758,6 +758,55 @@ async def cmd_set_default_topic(
 
 
 @command_gatekeeper(only_manager=False)
+async def callback_show_default_topic(
+    event: TypeEventCb,
+    *_,
+    lang: Optional[str] = None,
+    chat_id: Optional[int] = None,
+    **__,
+):
+    """Callback handler to show default topic selection menu."""
+    chat_id = chat_id or event.chat_id
+    callback_tail = get_callback_tail(event, chat_id)
+
+    # Get forum topics for the chat
+    topics = await inner.utils.get_forum_topics(chat_id)
+    if not topics:
+        await event.answer(i18n[lang]["set_default_topic_not_forum"], alert=True)
+        return
+
+    # Build buttons for topic selection
+    buttons = []
+    for topic_id, topic_title in topics:
+        buttons.append(
+            [
+                Button.inline(
+                    topic_title,
+                    data=f"set_def_topic={topic_id}{callback_tail}",
+                )
+            ]
+        )
+    # Add "General" option (no topic = General)
+    buttons.append(
+        [
+            Button.inline(
+                i18n[lang]["set_default_topic_general"],
+                data=f"set_def_topic=0{callback_tail}",
+            )
+        ]
+    )
+    # Add back button
+    buttons.append(
+        [Button.inline(f"< {i18n[lang]['back']}", data=f"set_default{callback_tail}")]
+    )
+
+    await event.edit(
+        i18n[lang]["set_default_topic_prompt"],
+        buttons=buttons,
+    )
+
+
+@command_gatekeeper(only_manager=False)
 async def callback_set_default_topic(
     event: TypeEventCb,
     *_,

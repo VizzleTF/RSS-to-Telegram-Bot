@@ -244,6 +244,7 @@
         "require_topic": "Require topic",
         "require_topic_enabled": "Enabled (skip if no topic)",
         "require_topic_disabled": "Disabled",
+        "set_default_topic_button": "Default topic for bot messages…",
         "set_default_topic_prompt": "Select the default topic for all bot messages:",
         "set_default_topic_general": "General (no topic)",
         "set_default_topic_not_forum": "This chat is not a forum or the bot cannot access the topics list.",

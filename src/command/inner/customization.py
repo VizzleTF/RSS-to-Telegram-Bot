@@ -341,7 +341,12 @@ async def get_customization_buttons(
                 same_peer=True,
             ),
         ),
-        None
+        (
+            Button.inline(
+                f"{i18n[lang]['set_default_topic_button']}",
+                data=f"show_def_topic{tail}",
+            ),
+        )
         if is_user
         else (
             Button.switch_inline(

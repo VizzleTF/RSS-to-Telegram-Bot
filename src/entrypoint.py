@@ -413,6 +413,10 @@ async def pre():
         events.CallbackQuery(pattern=r"^reset_sub_limit=-?\d+$"),
     )
     bot.add_event_handler(
+        command.customization.callback_show_default_topic,
+        events.CallbackQuery(pattern=rf"^show_def_topic{callback_target_matcher}$"),
+    )
+    bot.add_event_handler(
         command.customization.callback_set_default_topic,
         events.CallbackQuery(
             pattern=rf"^set_def_topic=-?\d+{callback_target_matcher}$"
