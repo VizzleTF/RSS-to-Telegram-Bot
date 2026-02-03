@@ -74,6 +74,8 @@ class User(Model, Base):
     display_entry_tags = fields.SmallIntField(default=-1)
     style = fields.SmallIntField(default=0)
     display_media = fields.SmallIntField(default=0)
+    # Default forum topic ID for all bot messages in this chat (for forum groups)
+    default_message_thread_id = fields.IntField(null=True)
 
     class Meta:
         table = "user"
@@ -218,6 +220,8 @@ class Sub(Model, Base):
     )
     # Forum topic ID for sending messages to a specific topic in a supergroup
     message_thread_id = fields.IntField(null=True)
+    # If True, skip sending if message_thread_id is not set (for forum groups)
+    require_topic = fields.BooleanField(default=False)
 
     class Meta:
         table = "sub"

@@ -269,6 +269,13 @@ async def pre():
             + construct_remote_command_matcher("/set_topic")
         ),
     )
+    bot.add_event_handler(
+        command.customization.cmd_set_default_topic,
+        events.NewMessage(
+            pattern=inline_query_matcher
+            + construct_remote_command_matcher("/set_default_topic")
+        ),
+    )
 
     callback_target_matcher = r"(%(?P<target>\+?\d+))?"
     # callback query handler
@@ -404,6 +411,12 @@ async def pre():
     bot.add_event_handler(
         command.administration.callback_reset_sub_limit,
         events.CallbackQuery(pattern=r"^reset_sub_limit=-?\d+$"),
+    )
+    bot.add_event_handler(
+        command.customization.callback_set_default_topic,
+        events.CallbackQuery(
+            pattern=rf"^set_def_topic=-?\d+{callback_target_matcher}$"
+        ),
     )
     # inline query handler
     bot.add_event_handler(command.misc.inline_command_constructor, events.InlineQuery())

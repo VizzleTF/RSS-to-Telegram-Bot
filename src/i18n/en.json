@@ -192,7 +192,14 @@
         "set_custom_topic_button": "Forum topic…",
         "cmd_set_topic_usage_prompt_html": "Command usage: <code>/set_topic sub_id topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to clear the topic setting (send to General topic).\nYou can get the topic ID from the topic URL or by forwarding a message from the topic.",
         "set_topic_success": "The forum topic for the subscription has been set to: ",
-        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic."
+        "set_topic_success_cleared": "The forum topic setting has been cleared. Messages will be sent to the General topic.",
+        "require_topic": "Require topic",
+        "require_topic_enabled": "Enabled (skip if no topic)",
+        "require_topic_disabled": "Disabled",
+        "set_default_topic_prompt": "Select the default topic for all bot messages:",
+        "set_default_topic_general": "General (no topic)",
+        "set_default_topic_not_forum": "This chat is not a forum or the bot cannot access the topics list.",
+        "set_default_topic_success": "Default topic has been set to: %s"
     },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "Command usage: <code>/test RSS_URL entry_start_number(optional) entry_end_number(optional)</code>",

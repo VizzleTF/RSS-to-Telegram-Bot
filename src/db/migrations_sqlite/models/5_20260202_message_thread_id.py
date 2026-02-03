@@ -19,9 +19,13 @@ from tortoise import BaseDBAsyncClient
 
 async def upgrade(db: BaseDBAsyncClient) -> str:
     return """
-        ALTER TABLE "sub" ADD "message_thread_id" INT;"""
+        ALTER TABLE "sub" ADD "message_thread_id" INT;
+        ALTER TABLE "sub" ADD "require_topic" INT NOT NULL DEFAULT 0;
+        ALTER TABLE "user" ADD "default_message_thread_id" INT;"""
 
 
 async def downgrade(db: BaseDBAsyncClient) -> str:
     return """
-        ALTER TABLE "sub" DROP COLUMN "message_thread_id";"""
+        ALTER TABLE "sub" DROP COLUMN "message_thread_id";
+        ALTER TABLE "sub" DROP COLUMN "require_topic";
+        ALTER TABLE "user" DROP COLUMN "default_message_thread_id";"""

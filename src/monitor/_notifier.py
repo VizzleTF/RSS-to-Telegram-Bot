@@ -309,6 +309,14 @@ class Notifier:
 
     async def _send(self, sub: db.Sub, post: Union[str, Post]) -> None:
         user_id = sub.user_id
+
+        # Skip sending if require_topic is enabled but no topic is set
+        if sub.require_topic and not sub.message_thread_id:
+            logger.debug(
+                f"Skipping send to {user_id} for sub {sub.id}: require_topic is enabled but no topic set"
+            )
+            return None
+
         try:
             try:
                 await env.bot.get_input_entity(

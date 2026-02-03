@@ -353,6 +353,15 @@ async def get_customization_buttons(
                 ),
                 same_peer=True,
             ),
+            Button.inline(
+                f"{i18n[lang]['require_topic']}: "
+                + i18n[lang][
+                    "require_topic_enabled"
+                    if sub_or_user.require_topic
+                    else "require_topic_disabled"
+                ],
+                data=f"set={sub_or_user.id},require_topic|{page}{tail}",
+            ),
         ),
         (Button.inline(f"{i18n[lang]['cancel']}", data="cancel"),)
         if is_user
@@ -640,4 +649,19 @@ async def set_sub_topic(sub: db.Sub, topic_id: Optional[int]) -> db.Sub:
     sub.message_thread_id = topic_id
     await sub.save()
     logger.info(f"Subscription {sub.id} of {sub.user_id} topic changed to {topic_id}")
+    return sub
+
+
+async def set_sub_require_topic(sub: db.Sub) -> db.Sub:
+    """
+    Toggle the require_topic setting for a subscription.
+
+    :param sub: The subscription to update
+    :return: The updated subscription
+    """
+    sub.require_topic = not sub.require_topic
+    await sub.save()
+    logger.info(
+        f"Subscription {sub.id} of {sub.user_id} require_topic changed to {sub.require_topic}"
+    )
     return sub
