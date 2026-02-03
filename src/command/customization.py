@@ -717,43 +717,55 @@ async def cmd_set_default_topic(
     chat_id: Optional[int] = None,
     **__,
 ):
-    """Command to set the default forum topic for all bot messages."""
+    """Command to set the default forum topic for all bot messages.
+
+    Usage: /set_default_topic [topic_id]
+    - topic_id: The forum topic ID (get from topic URL or @RawDataBot)
+    - Use 0 to reset to General (no topic)
+    """
     chat_id = chat_id or event.chat_id
     callback_tail = get_callback_tail(event, chat_id)
 
-    # Get forum topics for the chat
-    topics = await inner.utils.get_forum_topics(chat_id)
-    if not topics:
-        await respond_to_event(event, i18n[lang]["set_default_topic_not_forum"])
+    # Parse topic_id from command
+    from .utils import parse_command
+
+    args = parse_command(event.raw_text, strip_inline_header=True)
+
+    topic_id = None
+    if len(args) >= 2:
+        topic_id_str = args[-1].strip()
+        if topic_id_str.lstrip("-").isdigit():
+            topic_id = int(topic_id_str)
+
+    # If no topic_id provided, show usage
+    if topic_id is None:
+        await respond_to_event(
+            event,
+            i18n[lang]["cmd_set_default_topic_usage_prompt_html"],
+            parse_mode="html",
+        )
         return
 
-    # Build buttons for topic selection
-    buttons = []
-    for topic_id, topic_title in topics:
-        buttons.append(
-            [
-                Button.inline(
-                    topic_title,
-                    data=f"set_def_topic={topic_id}{callback_tail}",
-                )
-            ]
-        )
-    # Add "General" option (no topic = General)
-    buttons.append(
-        [
-            Button.inline(
-                i18n[lang]["set_default_topic_general"],
-                data=f"set_def_topic=0{callback_tail}",
-            )
-        ]
-    )
-    # Add cancel button
-    buttons.append([Button.inline(i18n[lang]["cancel"], data="cancel")])
+    # Set topic_id to None if it's 0 (General)
+    actual_topic_id = topic_id if topic_id != 0 else None
+
+    await inner.utils.set_user_default_topic(chat_id, actual_topic_id)
+
+    # Send confirmation
+    if actual_topic_id is None:
+        topic_name = i18n[lang]["set_default_topic_general"]
+    else:
+        topic_name = str(topic_id)
 
     await respond_to_event(
         event,
-        i18n[lang]["set_default_topic_prompt"],
-        buttons=buttons,
+        i18n[lang]["set_default_topic_success"] % topic_name,
+        buttons=(
+            Button.inline(
+                i18n[lang]["other_settings_button"],
+                data=f"set_default{callback_tail}",
+            ),
+        ),
     )
 
 

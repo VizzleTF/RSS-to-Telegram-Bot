@@ -197,10 +197,9 @@
         "require_topic_enabled": "启用（无话题则跳过）",
         "require_topic_disabled": "禁用",
         "set_default_topic_button": "Default topic for bot messages…",
-        "set_default_topic_prompt": "Select the default topic for all bot messages:",
         "set_default_topic_general": "General (no topic)",
-        "set_default_topic_not_forum": "This chat is not a forum or the bot cannot access the topics list.",
-        "set_default_topic_success": "Default topic has been set to: %s"
+        "set_default_topic_success": "Default topic has been set to: %s",
+        "cmd_set_default_topic_usage_prompt_html": "Command usage: <code>/set_default_topic topic_id</code>\n\nNote: <code>topic_id</code> is the forum topic ID. Use <code>0</code> to reset to General (no topic).\n\nYou can get the topic ID from the topic URL (the number after the last slash) or by forwarding a message from the topic to @RawDataBot."
     },
     "l10n_administration": {
         "cmd_test_usage_prompt_html": "命令用法: <code>/test RSS_URL 条目编号起点(可选) 条目编号终点(可选)</code>",

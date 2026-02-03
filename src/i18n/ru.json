@@ -197,9 +197,8 @@
         "require_topic_enabled": "Вкл (пропускать без топика)",
         "require_topic_disabled": "Выкл",
         "set_default_topic_button": "Топик по умолчанию…",
-        "set_default_topic_prompt": "Выберите топик по умолчанию для всех сообщений бота:",
+        "cmd_set_default_topic_usage_prompt_html": "Использование команды: <code>/set_default_topic topic_id</code>\n\nВнимание: <code>topic_id</code> — это ID топика форума. Используйте <code>0</code> для сброса на Основной (без топика).\n\nВы можете получить ID топика из URL топика (число после последнего слеша) или переслав сообщение из топика боту @RawDataBot.",
         "set_default_topic_general": "Основной (без топика)",
-        "set_default_topic_not_forum": "Этот чат не является форумом или бот не может получить список топиков.",
         "set_default_topic_success": "Топик по умолчанию установлен: %s"
     },
     "l10n_administration": {

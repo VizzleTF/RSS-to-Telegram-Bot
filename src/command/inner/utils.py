@@ -480,23 +480,15 @@ async def get_forum_topics(chat_id: int) -> list[tuple[int, str]]:
     """
     Get the list of forum topics for a chat.
 
+    Note: Telegram Bot API does not allow bots to use GetForumTopicsRequest.
+    This function always returns an empty list for bots.
+
     :param chat_id: chat id (must be a forum-enabled group)
-    :return: list of (topic_id, topic_title) tuples
+    :return: list of (topic_id, topic_title) tuples - always empty for bots
     """
-    try:
-        result = await env.bot(
-            functions.channels.GetForumTopicsRequest(
-                channel=chat_id,
-                offset_date=None,
-                offset_id=0,
-                offset_topic=0,
-                limit=100,
-            )
-        )
-        return [(topic.id, topic.title) for topic in result.topics]
-    except Exception as e:
-        logger.warning(f"Failed to get forum topics for chat {chat_id}: {e}")
-        return []
+    # Telegram Bot API restricts GetForumTopicsRequest for bots
+    # Users need to manually input topic IDs
+    return []
 
 
 async def set_user_default_topic(user_id: int, topic_id: Optional[int]) -> db.User:
