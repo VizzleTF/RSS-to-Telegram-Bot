@@ -26,14 +26,15 @@ from .. import env
 from ..i18n import i18n
 from . import inner
 from .types import *
-    command_gatekeeper,
-    parse_command,
-    escape_html,
-    parse_callback_data_with_page,
-    send_success_and_failure_msg,
-    get_callback_tail,
+from .utils import (
     check_sub_limit,
+    command_gatekeeper,
+    escape_html,
+    get_callback_tail,
+    parse_callback_data_with_page,
+    parse_command,
     respond_to_event,
+    send_success_and_failure_msg,
 )
 
 
@@ -229,7 +230,9 @@ async def cmd_list_or_callback_get_list_page(
     await (
         event.edit(list_result, parse_mode="html", buttons=page_buttons)
         if is_callback
-        else respond_to_event(event, list_result, parse_mode="html", buttons=page_buttons)
+        else respond_to_event(
+            event, list_result, parse_mode="html", buttons=page_buttons
+        )
     )
 
 
@@ -282,7 +285,13 @@ async def callback_get_unsub_page(
     if not page:
         _, page = parse_callback_data_with_page(event.data)
     buttons = await inner.utils.get_sub_choosing_buttons(
-        chat_id, page, callback='unsub',
-        get_page_callback='get_unsub_page', lang=lang, tail=callback_tail,
+        chat_id,
+        page,
+        callback="unsub",
+        get_page_callback="get_unsub_page",
+        lang=lang,
+        tail=callback_tail,
     )
-    await event.edit(None if buttons else i18n[lang]['no_subscription'], buttons=buttons)
+    await event.edit(
+        None if buttons else i18n[lang]["no_subscription"], buttons=buttons
+    )
