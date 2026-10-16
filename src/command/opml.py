@@ -165,6 +165,12 @@ async def opml_import(
         lang=lang,
     )
     logger.info(f"Imported feed(s) for {chat_id}")
+    # in a forum: the topic the file was sent in, else the topic for new feeds of the chat
+    await inner.chats.apply_new_feed_topic(
+        chat_id,
+        [sub_d["sub"].id for sub_d in import_result["sub_d_l"] if sub_d["sub"]],
+        inner.chats.thread_of(event.message) if event.is_group else None,
+    )
     msg = await send_success_and_failure_msg(
         reply, **import_result, lang=lang, edit=True
     )

@@ -40,7 +40,13 @@ from apscheduler.triggers.cron import CronTrigger
 from telethon import TelegramClient, events
 from telethon.errors import ApiIdPublishedFloodError, RPCError
 from telethon.tl import types
-from telethon.tl.functions.bots import SetBotCommandsRequest
+from telethon.tl.functions.bots import (
+    ResetBotCommandsRequest,
+    SetBotBroadcastDefaultAdminRightsRequest,
+    SetBotCommandsRequest,
+    SetBotGroupDefaultAdminRightsRequest,
+    SetBotInfoRequest,
+)
 
 from . import command, db, health, log
 from .helpers.bg import bg
@@ -56,6 +62,7 @@ logger = log.getLogger("RSStT")
 DRAIN_TIMEOUT = 5
 EXIT_TIMEOUT = 25  # force quit after that, below the chart's terminationGracePeriodSeconds (30)
 BOT_PROFILE_HASH_KEY = "_bot_profile_hash"  # Option key: digest of the last fully applied bot profile requests
+PEER_COMMANDS_RESET_KEY = "_peer_commands_reset"  # Option key: the old per-chat command lists are gone
 
 loop = env.loop
 bot: Optional[TelegramClient] = None
@@ -145,21 +152,71 @@ def init():
 async def pre():
     # wait for pre tasks
     await asyncio.gather(*pre_tasks)
+    register_handlers(bot)
 
+
+def register_handlers(bot: TelegramClient) -> None:
+    # THE ORDER MATTERS. Telethon calls every handler whose filter matches, in the order of registration, until one
+    # raises StopPropagation (the gatekeeper does after every command, refused or not). So:
+    # 1. the system events of the menu come first and never stop the propagation (AddedToGroupAction still runs);
+    # 2. an answer to a pending menu prompt beats everything that could take the same text (a link, the preview),
+    #    a reply to an outdated prompt gets "expired" instead of subscribing the DM;
+    # 3. the deep links /start g… and /start t… come before the plain /start, which would match them too;
+    # 4. a single link or domain in a DM opens the preview before PrivateMessage(https?://) subscribes at once;
+    # 5. msg_unknown takes any private message nothing else took: the last NewMessage handler.
     bare_target_matcher = r"(?P<target>@\w{4,}|(-100|\+)\d+)"
     target_matcher = rf"(\s+{bare_target_matcher})?"
-    _command_matcher = r"(?P<command>{}(?=[\s@]|$))(@\w+)?"
+    # the lookahead applies to every alternative: /remove_all is not /remove
+    _command_matcher = r"(?P<command>(?:{})(?=[\s@]|$))(@\w+)?"
     construct_command_matcher = _command_matcher.format
     construct_remote_command_matcher = partial(
         (_command_matcher + "{target}").format, target=target_matcher
     )
     urls_matcher = r"(\s+(?P<url>\S+))*"
+    # system events of the menu (no gatekeeper)
+    bot.add_event_handler(
+        command.menu_chats.on_bot_membership,  # added, kicked, promoted or demoted
+        events.Raw(
+            types.UpdateChannelParticipant, func=lambda u: u.user_id == env.bot_id
+        ),
+    )
+    bot.add_event_handler(
+        command.menu_chats.on_topic_action, command.utils.TopicAction()
+    )
+    # menu input (ForceReply prompts) and the RequestPeer keyboard
+    bot.add_event_handler(command.ui.on_pending_input, command.ui.PendingReply())
+    bot.add_event_handler(command.ui.on_stale_reply, command.ui.StalePrompt())
+    bot.add_event_handler(
+        command.menu_chats.on_requested_peer, command.utils.RequestedPeerAction()
+    )
+    bot.add_event_handler(
+        command.ui.on_reply_cancel, command.utils.PrivateMessage(pattern=r"^✖️")
+    )
+    # menu commands
+    bot.add_event_handler(
+        command.menu_home.cmd_menu,
+        events.NewMessage(pattern=r"^/start(?:@\w+)?\s+g(?P<target>\d{1,16})$"),
+    )
+    bot.add_event_handler(
+        command.menu_chats.cmd_topic_link,
+        events.NewMessage(
+            pattern=r"^/start(?:@\w+)?\s+t(?P<target>\d{1,16})_(?P<tid>\d{1,10})$"
+        ),
+    )
+    bot.add_event_handler(
+        command.menu_home.cmd_menu,
+        events.NewMessage(pattern=construct_remote_command_matcher("/menu")),
+    )
     # command handler
     bot.add_event_handler(
         command.sub.cmd_sub,
         events.NewMessage(
             pattern=construct_remote_command_matcher("/add|/sub") + urls_matcher
         ),
+    )
+    bot.add_event_handler(
+        command.menu_home.msg_preview,
+        command.utils.PrivateMessage(pattern=command.menu_home.PREVIEW_RE),
     )
     bot.add_event_handler(
         command.sub.cmd_sub, command.utils.PrivateMessage(pattern=r"https?://")
@@ -288,6 +345,12 @@ async def pre():
 
     callback_target_matcher = r"(%(?P<target>\+?\d+))?"
     # callback query handler
+    bot.add_event_handler(
+        command.ui.callback_menu, events.CallbackQuery(pattern=command.ui.MENU_RE)
+    )
+    bot.add_event_handler(
+        command.ui.callback_admin, events.CallbackQuery(pattern=command.ui.ADMIN_RE)
+    )
     bot.add_event_handler(
         command.misc.callback_del_buttons,  # delete buttons
         events.CallbackQuery(pattern="^del_buttons$"),
@@ -421,21 +484,13 @@ async def pre():
         command.administration.callback_reset_sub_limit,
         events.CallbackQuery(pattern=r"^reset_sub_limit=-?\d+$"),
     )
-    bot.add_event_handler(
-        command.customization.callback_show_default_topic,
-        events.CallbackQuery(pattern=rf"^show_def_topic{callback_target_matcher}$"),
-    )
-    bot.add_event_handler(
-        command.customization.callback_set_default_topic,
-        events.CallbackQuery(
-            pattern=rf"^set_def_topic=-?\d+{callback_target_matcher}$"
-        ),
-    )
     # inline query handler
     bot.add_event_handler(command.misc.inline_command_constructor, events.InlineQuery())
     # being added to a group handler
     bot.add_event_handler(command.misc.cmd_start, command.utils.AddedToGroupAction())
     bot.add_event_handler(command.misc.cmd_start, command.utils.GroupMigratedAction())
+    # last: any other private message
+    bot.add_event_handler(command.menu_home.msg_unknown, command.utils.PrivateMessage())
 
 
 async def warn_unmanageable_subs():
@@ -465,48 +520,114 @@ async def lazy():
     manager_lang_d: dict[int, str] = dict(
         await db.User.filter(id__in=env.MANAGER).values_list("id", "lang")
     )
+    # localize the commands only to the languages in use, the rest fall back to the unlocalized ones
+    db_langs = [
+        lang
+        for lang in await db.User.filter(lang__not="null")
+        .distinct()
+        .values_list("lang", flat=True)
+        if lang in ALL_LANGUAGES
+    ]
+    pairs = [("", None)] + sorted(
+        {
+            (i18n[lang]["iso_639_code"], lang)
+            for lang in db_langs
+            if len(i18n[lang]["iso_639_code"]) == 2
+        }
+    )
 
-    reqs = [
-        SetBotCommandsRequest(
-            scope=types.BotCommandScopeDefault(),
-            lang_code="",
-            commands=get_commands_list(),
-        ),
-        *(
+    reqs = []
+    for lang_code, lang in pairs:
+        private_commands = get_commands_list(lang=lang, scope="private")
+        reqs += [
+            # Default is the fallback of the other scopes
             SetBotCommandsRequest(
                 scope=types.BotCommandScopeDefault(),
-                lang_code=i18n[lang]["iso_639_code"],
-                commands=get_commands_list(lang=lang),
-            )
-            for lang in ALL_LANGUAGES
-            if len(i18n[lang]["iso_639_code"]) == 2
-        ),
-        *(
+                lang_code=lang_code,
+                commands=private_commands,
+            ),
             SetBotCommandsRequest(
-                scope=types.BotCommandScopePeer(types.InputPeerUser(manager, 0)),
-                lang_code="",
-                commands=get_commands_list(lang=lang, manager=True),
+                scope=types.BotCommandScopeUsers(),
+                lang_code=lang_code,
+                commands=private_commands,
+            ),
+            SetBotCommandsRequest(
+                scope=types.BotCommandScopeChatAdmins(),
+                lang_code=lang_code,
+                commands=get_commands_list(lang=lang, scope="admins"),
+            ),
+            SetBotCommandsRequest(
+                scope=types.BotCommandScopeChats(),
+                lang_code=lang_code,
+                commands=get_commands_list(lang=lang, scope="chats"),
+            ),
+        ]
+    reqs += [
+        SetBotCommandsRequest(
+            scope=types.BotCommandScopePeer(types.InputPeerUser(manager, 0)),
+            lang_code="",
+            commands=get_commands_list(lang=lang, manager=True, scope="private"),
+        )
+        for manager, lang in manager_lang_d.items()
+    ]
+    # the profile shown before /start: overrides what was set via BotFather
+    reqs += [
+        SetBotInfoRequest(
+            lang_code=lang_code,
+            about=i18n[lang]["menu_bot_about"],
+            description=i18n[lang]["menu_bot_description"],
+        )
+        for lang_code, lang in (("", "en"), ("ru", "ru"))
+    ]
+    # the rights the "add to channel/group" pickers of Telegram suggest
+    reqs += [
+        SetBotBroadcastDefaultAdminRightsRequest(
+            types.ChatAdminRights(
+                post_messages=True, edit_messages=True, delete_messages=True
             )
-            for manager, lang in manager_lang_d.items()
+        ),
+        SetBotGroupDefaultAdminRightsRequest(
+            types.ChatAdminRights(manage_topics=True, delete_messages=True)
         ),
     ]
 
-    # ~30 rate-limited requests take ~45s: send them only when the profile has changed since the last full run.
+    # the rate-limited requests take 1.5s each: send them only when the profile has changed since the last full run.
     # TL serialization is deterministic, so the bytes of the requests are a stable digest of the whole profile.
     digest = hashlib.sha256(b"".join(bytes(req) for req in reqs)).hexdigest()
     if await db.Option.filter(key=BOT_PROFILE_HASH_KEY, value=digest).exists():
-        logger.debug("Bot commands are up to date, skipping")
-        return
+        logger.debug("Bot profile is up to date, skipping")
+    else:
+        failed = False
+        for req in reqs:
+            try:
+                await asyncio.gather(asyncio.sleep(1.5), env.bot(req))  # sleep to avoid flood
+            except RPCError as e:
+                failed = True
+                logger.warning("Bot profile request failed: ", exc_info=e)
+        if not failed:  # otherwise retry on the next start
+            await db.Option.update_or_create(defaults={"value": digest}, key=BOT_PROFILE_HASH_KEY)
 
-    failed = False
-    for req in reqs:
+    if not await db.Option.filter(key=PEER_COMMANDS_RESET_KEY).exists():
+        await reset_peer_commands()
+
+
+async def reset_peer_commands():
+    """
+    Once: drop the command lists that /lang of old versions pinned to each chat. A chat scope outranks the scopes
+    set above, so those chats would never see /menu nor any later change of the commands.
+    """
+    chat_ids = await db.User.filter(lang__not="null").exclude(id__in=env.MANAGER).values_list("id", flat=True)
+    for chat_id in chat_ids:
         try:
-            await asyncio.gather(asyncio.sleep(1.5), env.bot(req))  # sleep to avoid flood
-        except RPCError as e:
-            failed = True
-            logger.warning("Set command error: ", exc_info=e)
-    if not failed:  # otherwise retry on the next start
-        await db.Option.update_or_create(defaults={"value": digest}, key=BOT_PROFILE_HASH_KEY)
+            # like the scopes of the managers above, a user needs no access hash; a chat may lack a cached one
+            peer = types.InputPeerUser(chat_id, 0) if chat_id > 0 else await env.bot.get_input_entity(chat_id)
+            await asyncio.gather(  # sleep to avoid flood
+                asyncio.sleep(1.5),
+                env.bot(ResetBotCommandsRequest(scope=types.BotCommandScopePeer(peer), lang_code="")),
+            )
+        except (RPCError, ValueError) as e:  # the chat is gone or never had its own list: nothing to drop
+            logger.debug(f"Failed to reset the commands of {chat_id}: {e!r}")
+    await db.Option.update_or_create(defaults={"value": "1"}, key=PEER_COMMANDS_RESET_KEY)
 
 
 async def post():
@@ -579,6 +700,13 @@ def main():
 
         loop.run_until_complete(pre())
 
+        # db.init() has synced env.MULTIUSER with the option: the env value is only the default
+        multiuser_note = (
+            " (set in the admin menu)"
+            if db.EffectiveOptions.multiuser
+            != db.EffectiveOptions.default_options["multiuser"]
+            else ""
+        )
         logger.info(
             f"RSS-to-Telegram-Bot ({', '.join(env.VERSION.split())}) started!\n"
             f"SELF: {env.bot_peer.first_name} @{env.bot_peer.username} ({env.bot_peer.id})\n"  # bot has no last name
@@ -589,7 +717,7 @@ def main():
             f"DATABASE: {env.DATABASE_URL.split('://', 1)[0]}\n"
             f"TELEGRAPH: {f'Enable ({tgraph.apis.count} accounts)' if tgraph.apis else 'Disable'}\n"
             f"UVLOOP: {'Enable' if env.uvloop_enabled else 'Disable'}\n"
-            f"MULTIUSER: {'Enable' if env.MULTIUSER else 'Disable'}\n"
+            f"MULTIUSER: {'Enable' if db.EffectiveOptions.multiuser else 'Disable'}{multiuser_note}\n"
             f"CPU: {aio_helper.PROCESS_COUNT} (usable) / "
             f"{aio_helper.AVAIL_CPU_COUNT} (available) / "
             f"{aio_helper.CPU_COUNT} (total)"

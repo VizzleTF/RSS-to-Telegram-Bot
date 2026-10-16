@@ -24,22 +24,28 @@ from functools import partial, wraps
 from typing import Any, AnyStr, Optional, Union
 
 from cachetools import TTLCache
-from telethon import events, hints
+from cachetools.keys import hashkey
+from telethon import Button, events, hints
 from telethon.errors import (
     BadRequestError,
+    ChannelInvalidError,
+    ChannelPrivateError,
+    ChatAdminRequiredError,
     ChatIdInvalidError,
     EntitiesTooLongError,
     FloodError,
     MessageNotModifiedError,
     MessageTooLongError,
     QueryIdInvalidError,
+    RPCError,
+    TopicDeletedError,
     UserNotParticipantError,
 )
 from telethon.tl import types
 from telethon.tl.functions.bots import SetBotCommandsRequest
 from telethon.tl.functions.channels import GetParticipantRequest
 from telethon.tl.patched import Message, MessageService
-from telethon.utils import get_peer_id, resolve_id
+from telethon.utils import get_display_name, get_peer_id, resolve_id
 from typing_extensions import Final
 
 from .. import db, env, errors_collection, locks, log
@@ -177,12 +183,18 @@ async def respond_to_event(
     :param kwargs: additional params for event.respond
     :return: the sent message
     """
-    # If reply_to is not explicitly set, determine default
+    # If reply_to is not explicitly set, answer in the forum topic of the event
     if "reply_to" not in kwargs:
         reply_to = None
-        # Check for default topic if we're in a group
-        if hasattr(event, "chat_id") and event.chat_id:
-            reply_to = await get_default_reply_to(event.chat_id)
+        if event.is_group:
+            if isinstance(event, TypeEventCb):
+                reply_to = inner.chats.thread_of(await event.get_message())
+            elif isinstance(event, TypeEventChatAction):
+                reply_to = await get_default_reply_to(event.chat_id)
+            else:  # NewMessage.Event or Message
+                reply_to = inner.chats.thread_of(
+                    event if isinstance(event, Message) else event.message
+                )
         kwargs["reply_to"] = reply_to
 
     return await event.respond(msg, *args, **kwargs)
@@ -229,14 +241,15 @@ async def respond_or_answer(
         ):
             pass  # wait for flood wait
 
-        # Determine reply_to for forum topics support
+        # Answer in the forum topic of the event
         reply_to = None
-        if isinstance(event, TypeEventMsg) and event.is_group:
-            reply_to = event.message
-
-        # If no explicit reply and we're in a group, check for default topic
-        if reply_to is None:
-            reply_to = await get_default_reply_to(event.chat_id)
+        if event.is_group:
+            if isinstance(event, TypeEventMsg):
+                reply_to = event.message
+            elif isinstance(event, TypeEventCb):
+                reply_to = inner.chats.thread_of(await event.get_message())
+            else:
+                reply_to = await get_default_reply_to(event.chat_id)
 
         await event.respond(
             msg,
@@ -257,7 +270,15 @@ async def is_self_admin(chat_id: hints.EntityLike) -> Optional[bool]:
     return ret
 
 
-@cached_async(cache=TTLCache(maxsize=64, ttl=20))
+_admin_cache: Final = TTLCache(maxsize=64, ttl=20)
+
+
+def forget_self_admin(chat_id: int) -> None:
+    """Drop the cached membership of the bot in a chat: it has just changed."""
+    _admin_cache.pop(hashkey(chat_id, env.bot_id), None)
+
+
+@cached_async(cache=_admin_cache)
 async def is_user_admin(
     chat_id: hints.EntityLike, user_id: hints.EntityLike
 ) -> tuple[Optional[bool], Optional[str]]:
@@ -281,7 +302,15 @@ async def is_user_admin(
         )
         participant_type = type(participant.participant).__name__
         return is_admin, participant_type
-    except (UserNotParticipantError, ValueError):
+    # ChannelPrivateError: the bot was removed from the chat; ChatAdminRequiredError: it may not see the members
+    # (uncaught, both are UserBlockedErrors and would pause all the subs of the chat)
+    except (
+        UserNotParticipantError,
+        ChannelPrivateError,
+        ChannelInvalidError,
+        ChatAdminRequiredError,
+        ValueError,
+    ):
         return None, None
 
 
@@ -311,7 +340,89 @@ async def deactivate_all_and_leave_chat(user_id: hints.EntityLike):
     )
 
 
-default_leave_chat_helper: Final = deactivate_all_and_leave_chat
+async def deactivate_all_and_alert(chat_id: int) -> None:
+    """Pause all subs of a chat the bot cannot post to and tell its admins; never leaves the chat."""
+    await inner.utils.activate_or_deactivate_all_subs(chat_id, activate=False)
+    if not isinstance(chat_id, int) or chat_id > 0:
+        return  # a user who blocked the bot: nobody to tell
+    try:
+        await inner.chats.set_status(chat_id, inner.chats.STATUS_LOST)
+        from . import menu_chats  # late import: menu_chats imports this module
+
+        await menu_chats.notify_chat_lost(chat_id)
+    except Exception as e:  # best effort: the subs are paused already
+        logger.warning(f"Failed to alert the admins of {chat_id}", exc_info=e)
+
+
+default_leave_chat_helper: Final = deactivate_all_and_alert
+
+# Telegram errors of sending to a closed or deleted forum topic: never a reason to pause the subs
+TOPIC_ERRORS: Final = frozenset({"TOPIC_CLOSED", "TOPIC_DELETED", "TOPIC_ID_INVALID"})
+
+
+def is_topic_error(e: BaseException) -> bool:
+    # TOPIC_DELETED comes as TopicDeletedError whose .message is the generic 'BAD_REQUEST'
+    return isinstance(e, TopicDeletedError) or (
+        isinstance(e, BadRequestError) and e.message in TOPIC_ERRORS
+    )
+
+
+# guest id -> True: a guest asks the managers for access at most once a day
+ACCESS_REQUESTED: Final[TTLCache] = TTLCache(maxsize=1024, ttl=86400)
+
+
+async def notify_access_request(sender: types.User) -> None:
+    """Ask the managers to let a guest use the personal bot (S17)."""
+    name = escape_html(get_display_name(sender) or sender.id)
+    params = {
+        "name": f'<a href="tg://user?id={sender.id}">{name}</a>',
+        "username": f"@{sender.username}, " if sender.username else "",
+        "id": sender.id,
+    }
+    for manager in env.MANAGER:
+        lang = await db.User.get_or_none(id=manager).values_list("lang", flat=True)
+        lang = lang if lang != "null" else None
+        buttons = (
+            (
+                Button.inline(
+                    i18n[lang]["menu_btn_allow"],
+                    data=f"set_user={sender.id},1",
+                    style="success",
+                ),
+                Button.inline(
+                    i18n[lang]["menu_btn_ban"],
+                    data=f"set_user={sender.id},-1",
+                    style="danger",
+                ),
+            ),
+        )
+        try:
+            await env.bot.send_message(
+                manager,
+                i18n[lang]["menu_access_request_html"] % params,
+                parse_mode="html",
+                buttons=buttons,
+            )
+        except (RPCError, ValueError) as e:  # ValueError: the manager never met the bot
+            logger.warning(
+                f"Failed to send the access request of {sender.id} to {manager}: {e}"
+            )
+
+
+def parse_target(target: Union[str, bytes, None]) -> Union[int, str, None]:
+    """
+    The chat a command or callback targets: '%<bare>' / '-100<bare>' -> channel, '+<id>' -> user, '@name'.
+
+    :return: marked chat id, username, or None if no (supported) target
+    """
+    target = (target.decode() if isinstance(target, bytes) else target) or ""
+    if target.startswith(("-100", "+")) and target.lstrip("+-").isdecimal():
+        return int(target)
+    if target.isdecimal():
+        return -(1000000000000 + int(target))
+    if target.startswith("@"):
+        return target[1:]
+    return None  # including an old-fashioned group (-<id>): disallowed
 
 
 def command_gatekeeper(
@@ -330,6 +441,7 @@ def command_gatekeeper(
             command_gatekeeper,
             only_manager=only_manager,
             only_in_private_chat=only_in_private_chat,
+            allow_in_others_private_chat=allow_in_others_private_chat,
             allow_in_old_fashioned_groups=allow_in_old_fashioned_groups,
             ignore_tg_lang=ignore_tg_lang,
             timeout=timeout,
@@ -363,6 +475,14 @@ def command_gatekeeper(
         flood_lock = locks.user_flood_lock(chat_id)
         pending_callbacks = locks.user_pending_callbacks(chat_id)
         is_callback = isinstance(event, TypeEventCb)
+        if is_callback and event.via_inline:
+            # no inline result of the bot has buttons: forged, and telethon makes its chat_id up from the message id
+            raise events.StopPropagation
+        if is_callback and event.is_private:
+            from . import ui  # late import: ui imports this module
+
+            # a button pressed after a prompt: a bare DM text does not answer it anymore, a reply still does
+            ui.PENDING_DM.pop(event.sender_id, None)
         is_inline = isinstance(event, TypeEventInline)
         is_chat_action = isinstance(event, TypeEventChatAction)
 
@@ -400,12 +520,37 @@ def command_gatekeeper(
             permission_denied_not_manager = (
                 only_manager and sender_id not in env.MANAGER
             )
+            # set in the admin menu, env.MULTIUSER is only the default
+            multiuser = db.EffectiveOptions.multiuser
             permission_denied_no_permission = sender_id not in env.MANAGER and (
-                (not env.MULTIUSER and max(sender_state, chat_state) < 1)
+                (not multiuser and max(sender_state, chat_state) < 1)
                 or min(sender_state, chat_state) < 0
             )
             if permission_denied_not_manager or permission_denied_no_permission:
                 if is_chat_action:  # chat action, bypassing
+                    raise events.StopPropagation
+                if not (is_callback or is_inline) and event.is_channel and not event.is_group:
+                    # a post in a channel: a refusal would be public (in the personal mode the channel itself is
+                    # never approved)
+                    logger.warning(f"Refused {describe_user()} to use {command} silently in a channel")
+                    raise events.StopPropagation
+                if (
+                    permission_denied_no_permission
+                    and not only_manager
+                    and event.is_private
+                    and not (is_callback or is_inline)
+                    and sender_state == 0
+                    and not multiuser
+                    and isinstance(sender, types.User)
+                ):  # a guest of the personal bot: ask the managers once a day
+                    if sender_id not in ACCESS_REQUESTED:
+                        ACCESS_REQUESTED[sender_id] = True
+                        env.loop.create_task(notify_access_request(sender))
+                    await respond_or_answer(event, i18n[lang]["menu_access_guest"])
+                    logger.warning(
+                        f"Refused {describe_user()} to use {command} because the bot is personal, "
+                        "access requested"
+                    )
                     raise events.StopPropagation
                 await respond_or_answer(
                     event,
@@ -515,9 +660,10 @@ def command_gatekeeper(
             if not lang and not ignore_tg_lang:
                 lang = sender.lang_code if hasattr(sender, "lang_code") else None
                 if not lang and sender_id != chat_id:
-                    lang = db.User.get_or_none(id=sender_id).values_list(
+                    lang = await db.User.get_or_none(id=sender_id).values_list(
                         "lang", flat=True
                     )
+                    lang = lang if lang != "null" else None
 
             # inline refusing check
             if is_inline:
@@ -557,28 +703,9 @@ def command_gatekeeper(
             pattern_match: re.Match = (
                 event.pattern_match if not is_chat_action else None
             )
-            target_chat_id = (
+            target_chat_id: Union[str, int, None] = parse_target(
                 pattern_match and pattern_match.groupdict().get("target")
-            ) or ""
-            target_chat_id: Union[str, int, None] = (
-                target_chat_id.decode()
-                if isinstance(target_chat_id, bytes)
-                else target_chat_id
             )
-            if (
-                target_chat_id.startswith(("-100", "+"))
-                and target_chat_id.lstrip("+-").isdecimal()
-            ):
-                target_chat_id = int(target_chat_id)
-            elif target_chat_id.isdecimal():
-                target_chat_id = -(1000000000000 + int(target_chat_id))
-            elif target_chat_id.lstrip("-").isdecimal():
-                # target_chat_id = int(target_chat_id)
-                target_chat_id = None  # disallow old-fashioned group
-            elif target_chat_id.startswith("@"):
-                target_chat_id = target_chat_id[1:]
-            else:
-                target_chat_id = None
 
             if (
                 # if a target chat is specified ("remote" command), jump to admin check
@@ -643,7 +770,14 @@ def command_gatekeeper(
                             ):
                                 raise TypeError
                         await user_and_chat_permission_check()
-                    except (TypeError, ValueError, ChatIdInvalidError) as e:
+                    # ChannelPrivateError is one of UserBlockedErrors: uncaught, it would pause the subs of this DM
+                    except (
+                        TypeError,
+                        ValueError,
+                        ChatIdInvalidError,
+                        ChannelPrivateError,
+                        ChannelInvalidError,
+                    ) as e:
                         if isinstance(e, TypeError):
                             logger.warning(
                                 f"Refused {describe_user()} to use {command} "
@@ -691,6 +825,8 @@ def command_gatekeeper(
 
                 if sender_id in env.MANAGER and env.MANAGER_PRIVILEGED:
                     participant_type = "PrivilegedBotManager"
+                    if not is_chat_action and isinstance(chat, types.Channel):
+                        inner.chats.touch_link(sender_id, chat)  # menu navigation only
                     await execute()
                     raise events.StopPropagation
 
@@ -715,6 +851,10 @@ def command_gatekeeper(
                     participant_type = "ChatAction, bypassing admin check"
                 elif sender_id is not None:  # a "real" user triggering the command
                     is_admin, participant_type = await is_user_admin(chat_id, sender_id)
+                    if not is_admin and self_is_admin:
+                        # not an admin (anymore), and the bot, an admin, may well know it: the chat registry must
+                        # not show the chat to them
+                        await inner.chats.unlink_chat(chat_id, user_id=sender_id)
                     if is_admin is None:
                         await respond_or_answer(
                             event,
@@ -747,6 +887,8 @@ def command_gatekeeper(
                     logger.warning(f"Refused {describe_user()} to use {command}")
                     raise events.StopPropagation
 
+                if sender_id and not is_chat_action and isinstance(chat, types.Channel):
+                    inner.chats.touch_link(sender_id, chat)  # menu navigation only
                 await execute()
                 raise events.StopPropagation
 
@@ -784,9 +926,15 @@ def command_gatekeeper(
                     await respond_or_answer(
                         event, "ERROR: " + i18n[lang]["message_too_long_prompt"]
                     )
+                elif is_topic_error(e):
+                    msg = i18n[lang]["menu_err_topic_unavailable"]
+                    # noinspection PyProtectedMember
+                    if is_callback and not event._answered:
+                        await event.answer(msg, alert=True)
+                    else:  # to General of the group, or to the DM a remote command came from
+                        with suppress(RPCError):
+                            await env.bot.send_message(event.chat_id, msg)
                 elif isinstance(e, errors_collection.UserBlockedErrors):
-                    await default_leave_chat_helper(chat_id)
-                elif isinstance(e, BadRequestError) and e.message == "TOPIC_CLOSED":
                     await default_leave_chat_helper(chat_id)
                 else:
                     await respond_or_answer(
@@ -880,11 +1028,13 @@ class ReplyMessage(events.NewMessage):
         )
 
     async def __reply_verify(self, event: TypeEventMsgHint):
+        # only an answer to a prompt (ForceReply) of the bot, not a reply to any of its posts
         if event.is_reply:
             reply_to_msg: Optional[Message] = await event.get_reply_message()
             if (
                 reply_to_msg is not None
                 and self.reply_to_peer_id == reply_to_msg.sender_id
+                and isinstance(reply_to_msg.reply_markup, types.ReplyKeyboardForceReply)
             ):
                 return True
         return False
@@ -963,6 +1113,37 @@ class GroupMigratedAction(events.ChatAction):
                 return cls.Event(msg)
 
 
+class RequestedPeerAction(events.ChatAction):
+    """A chat picked with a RequestPeer keyboard button (the menu) and shared with the bot."""
+
+    @classmethod
+    def build(cls, update, others=None, self_id=None):
+        if (
+            isinstance(update, types.UpdateNewMessage)
+            and isinstance(update.message, types.MessageService)
+            and isinstance(
+                update.message.action, types.MessageActionRequestedPeerSentMe
+            )
+        ):
+            return cls.Event(update.message)
+
+
+class TopicAction(events.ChatAction):
+    """A forum topic created or edited (renamed, closed, reopened)."""
+
+    @classmethod
+    def build(cls, update, others=None, self_id=None):
+        if (
+            isinstance(update, types.UpdateNewChannelMessage)
+            and isinstance(update.message, types.MessageService)
+            and isinstance(
+                update.message.action,
+                (types.MessageActionTopicCreate, types.MessageActionTopicEdit),
+            )
+        ):
+            return cls.Event(update.message)
+
+
 async def set_bot_commands(
     scope: Union[
         types.BotCommandScopeDefault,
@@ -990,6 +1171,7 @@ async def send_success_and_failure_msg(
     *_,
     lang: Optional[str] = None,
     edit: bool = False,
+    buttons=None,
     **__,
 ) -> TypeEventCollectionMsgOrCb:
     success_msg_raw = success_msg
@@ -1037,9 +1219,11 @@ async def send_success_and_failure_msg(
 
         try:
             msg = await (
-                message.edit(msg_html, parse_mode="html")
+                message.edit(msg_html, parse_mode="html", buttons=buttons)
                 if edit
-                else message.respond(msg_html, parse_mode="html")
+                else respond_to_event(
+                    message, msg_html, parse_mode="html", buttons=buttons
+                )
             )
             return msg if msg is not None else message
         except (EntitiesTooLongError, MessageTooLongError):
@@ -1057,16 +1241,22 @@ def get_group_migration_help_msg(
     return msg, buttons
 
 
+def tail_for(chat_id: int) -> str:
+    """Callback data tail targeting a chat: '%<bare>' for a channel or group, '%+<id>' for a user."""
+    bare, peer_type = resolve_id(chat_id)
+    if peer_type is types.PeerChat:
+        raise ValueError("Old-fashioned group chat is not supported")
+    return f"%{bare}" if peer_type is types.PeerChannel else f"%+{bare}"
+
+
 def get_callback_tail(
     event: TypeEventCollectionMsgOrCb,
     chat_id: int,
 ) -> str:
-    if not event.is_private or event.chat.id == chat_id:
+    # event.chat_id, not event.chat.id: the chat entity may be missing
+    if not event.is_private or event.chat_id == chat_id:
         return ""
-    ori_chat_id, peer_type = resolve_id(chat_id)
-    if peer_type is types.PeerChat:
-        raise ValueError("Old-fashioned group chat is not supported")
-    return f"%{ori_chat_id}" if ori_chat_id < 0 else f"%+{ori_chat_id}"
+    return tail_for(chat_id)
 
 
 async def check_sub_limit(

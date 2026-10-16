@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Optional, Union
 
 from telethon import Button
+from telethon.errors import MessageNotModifiedError
+from telethon.tl.types import KeyboardInlineButton
 
 from .. import db, env
 from ..i18n import i18n
@@ -29,10 +32,82 @@ from .utils import (
     escape_html,
     get_callback_tail,
     parse_callback_data_with_page,
+    parse_command,
     parse_command_get_sub_or_user_and_param,
     parse_customization_callback_data,
     respond_to_event,
 )
+
+# actions of callback_set shown in the formatting section of a sub card
+FORMAT_ACTIONS: frozenset[str] = frozenset(
+    {
+        "fmt",
+        "send_mode",
+        "length_limit",
+        "link_preview",
+        "display_media",
+        "display_author",
+        "display_via",
+        "display_title",
+        "display_entry_tags",
+        "style",
+    }
+)
+
+
+async def render_sub_card(
+    sub: db.Sub,
+    *,
+    lang: Optional[str],
+    page: int,
+    tail: str,
+    section: str = "main",
+    notice: Optional[str] = None,
+) -> tuple[str, tuple[tuple[KeyboardInlineButton, ...], ...]]:
+    """
+    The card of a sub (S9): the main section or the formatting one ('fmt').
+
+    :param notice: an HTML paragraph shown above the card
+    """
+    label = await inner.chats.topic_label(sub.user_id, sub.message_thread_id, lang)
+    text = await inner.customization.get_sub_info(
+        sub, lang, additional_guide=section == "fmt", topic_label=label
+    )
+    buttons = await inner.customization.get_customization_buttons(
+        sub, lang=lang, page=page, tail=tail, section=section, topic_label=label
+    )
+    return (f"{notice}\n\n{text}" if notice else text), buttons
+
+
+async def render_default_card(
+    user: db.User, *, lang: Optional[str], tail: str
+) -> tuple[str, tuple[tuple[KeyboardInlineButton, ...], ...]]:
+    """The card of the default settings of a user or chat (/set_default)."""
+    text = f"{i18n[lang]['set_user_default_description']}\n\n{i18n[lang]['read_formatting_settings_guidebook_html']}"
+    buttons = await inner.customization.get_customization_buttons(
+        user, lang=lang, tail=tail
+    )
+    return text, buttons
+
+
+async def check_topic(chat_id: int, topic_id: int) -> Optional[int]:
+    """
+    The topic id to store: None for General (0 or 1), else a topic that exists in the forum.
+
+    :raises inner.chats.TopicInvalid: the topic is deleted or unknown
+    """
+    if topic_id <= 1:
+        return None
+    chat = await inner.chats.get_chat(chat_id) if chat_id < 0 else None
+    if chat is not None and chat.forum:
+        await inner.chats.validate_topic(chat_id, topic_id)
+    return topic_id
+
+
+def parse_topic_id(text: Optional[str]) -> Optional[int]:
+    """A bare topic id (>= 0, int32), None for anything else."""
+    ref = inner.chats.parse_topic_ref(text or "")
+    return ref[1] if ref and ref[0] is None else None
 
 
 @command_gatekeeper(only_manager=False)
@@ -53,9 +128,11 @@ async def cmd_set_or_callback_get_set_page(
         )
 
     have_subs = await inner.utils.have_subs(chat_id)
-    if not have_subs:
+    if not have_subs:  # e.g. the last feed has just been unsubscribed from the menu
         msg = i18n[lang]["no_subscription"]
-        buttons = None
+        buttons = (
+            (Button.inline(i18n[lang]["menu_btn_home"], data=f"m:h{callback_tail}"),),
+        )
     else:
         msg = i18n[lang]["set_choose_sub_prompt"]
         buttons = await inner.utils.get_sub_choosing_buttons(
@@ -123,8 +200,8 @@ async def callback_set(
             action in {"interval", "length_limit"}
             and (isinstance(param, int) or param == "default")
         )
-        or (action == "activate" and not set_user_default)
-        or (action == "require_topic" and not set_user_default)
+        # require_topic: the removed toggle, buttons already sent just show the card
+        or (action in {"activate", "fmt", "require_topic"} and not set_user_default)
         or action in inner.customization.SUB_OPTIONS_EXHAUSTIVE_VALUES
     ):
         if action == "interval" and (isinstance(param, int) or param == "default"):
@@ -139,8 +216,6 @@ async def callback_set(
             )
         elif action == "activate" and not set_user_default:
             await inner.customization.set_sub_activate(sub_or_user)
-        elif action == "require_topic" and not set_user_default:
-            await inner.customization.set_sub_require_topic(sub_or_user)
         elif (
             action == "display_media"
             and not set_user_default
@@ -164,23 +239,21 @@ async def callback_set(
         ):
             await inner.customization.set_exhaustive_option(sub_or_user, action)
 
-        info = "\n\n".join(
-            (
-                i18n[lang]["set_user_default_description"],
-                i18n[lang]["read_formatting_settings_guidebook_html"]
-                if set_user_default
-                else await inner.customization.get_sub_info(
-                    sub_or_user, lang, additional_guide=True
-                ),
+        info, buttons = await (
+            render_default_card(sub_or_user, lang=lang, tail=callback_tail)
+            if set_user_default
+            else render_sub_card(
+                sub_or_user,
+                lang=lang,
+                page=page,
+                tail=callback_tail,
+                section="fmt" if action in FORMAT_ACTIONS else "main",
             )
         )
-        buttons = await inner.customization.get_customization_buttons(
-            sub_or_user,
-            lang=lang,
-            page=page,
-            tail=callback_tail,
-        )
-        await event.edit(info, buttons=buttons, parse_mode="html", link_preview=False)
+        with suppress(MessageNotModifiedError):  # e.g. a double tap
+            await event.edit(
+                info, buttons=buttons, parse_mode="html", link_preview=False
+            )
         return
 
     if action == "interval":
@@ -191,7 +264,8 @@ async def callback_set(
             page=page,
             tail=callback_tail,
         )
-        await event.edit(msg, buttons=buttons)
+        with suppress(MessageNotModifiedError):
+            await event.edit(msg, buttons=buttons)
         return
     if action == "length_limit":
         if (
@@ -214,7 +288,8 @@ async def callback_set(
             page=page,
             tail=callback_tail,
         )
-        await event.edit(msg, buttons=buttons)
+        with suppress(MessageNotModifiedError):
+            await event.edit(msg, buttons=buttons)
         return
 
     await event.edit(i18n[lang]["action_invalid"])
@@ -231,10 +306,7 @@ async def cmd_set_default(
     chat_id = chat_id or event.chat_id
     callback_tail = get_callback_tail(event, chat_id)
     user = await db.User.get_or_none(id=chat_id)
-    msg = f"{i18n[lang]['set_user_default_description']}\n\n{i18n[lang]['read_formatting_settings_guidebook_html']}"
-    buttons = await inner.customization.get_customization_buttons(
-        user, lang=lang, tail=callback_tail
-    )
+    msg, buttons = await render_default_card(user, lang=lang, tail=callback_tail)
     await respond_to_event(
         event, msg, buttons=buttons, parse_mode="html", link_preview=False
     )
@@ -268,11 +340,11 @@ async def callback_reset(
     await sub.save()
     if update_interval_flag:
         await inner.utils.update_interval(sub)
-    info = await inner.customization.get_sub_info(sub, lang, additional_guide=True)
-    buttons = await inner.customization.get_customization_buttons(
+    info, buttons = await render_sub_card(
         sub, lang=lang, page=page, tail=callback_tail
     )
-    await event.edit(info, buttons=buttons, parse_mode="html", link_preview=False)
+    with suppress(MessageNotModifiedError):
+        await event.edit(info, buttons=buttons, parse_mode="html", link_preview=False)
 
 
 @command_gatekeeper(only_manager=False)
@@ -328,22 +400,23 @@ async def callback_reset_all(
         ) = sub.display_media = sub.display_title = sub.display_entry_tags = (
             sub.display_via
         ) = sub.style = -100
-    await db.Sub.bulk_update(
-        subs,
-        (
-            "interval",
-            "length_limit",
-            "notify",
-            "send_mode",
-            "link_preview",
-            "display_author",
-            "display_media",
-            "display_title",
-            "display_entry_tags",
-            "display_via",
-            "style",
-        ),
-    )
+    if subs:  # tortoise 1.x fails on a bulk_update of nothing
+        await db.Sub.bulk_update(
+            subs,
+            (
+                "interval",
+                "length_limit",
+                "notify",
+                "send_mode",
+                "link_preview",
+                "display_author",
+                "display_media",
+                "display_title",
+                "display_entry_tags",
+                "display_via",
+                "style",
+            ),
+        )
     for task in tasks:
         env.loop.create_task(task)
     await event.edit(i18n[lang]["reset_all_successful"])
@@ -379,12 +452,14 @@ async def callback_get_activate_or_deactivate_page(
     if page is None:
         page = 1 if event_is_msg else int(parse_callback_data_with_page(event.data)[1])
     have_subs = await inner.utils.have_subs(chat_id)
+    # nothing to choose: a way back to the menu instead of a dead end ("m:h" is the menu home, command.ui)
+    home = ((Button.inline(i18n[lang]["menu_btn_home"], data=f"m:h{callback_tail}"),),)
     if not have_subs:
         no_subscription_msg = i18n[lang]["no_subscription"]
         await (
-            respond_to_event(event, no_subscription_msg)
+            respond_to_event(event, no_subscription_msg, buttons=home)
             if event_is_msg
-            else event.edit(no_subscription_msg)
+            else event.edit(no_subscription_msg, buttons=home)
         )
         return
     sub_buttons = await inner.utils.get_sub_choosing_buttons(
@@ -422,7 +497,7 @@ async def callback_get_activate_or_deactivate_page(
             *sub_buttons,
         )
         if sub_buttons
-        else None
+        else home
     )
     await (
         respond_to_event(event, msg, buttons=buttons)
@@ -668,22 +743,22 @@ async def cmd_set_topic(
     sub, topic_id_str = await parse_command_get_sub_or_user_and_param(
         event.raw_text, chat_id, max_split=2
     )
-    topic_id = None
-    if topic_id_str:
-        topic_id_str = topic_id_str.strip()
-        if topic_id_str.isdigit() or (
-            topic_id_str.startswith("-") and topic_id_str[1:].isdigit()
-        ):
-            topic_id = int(topic_id_str)
     if not sub:
         await respond_to_event(
             event, i18n[lang]["permission_denied_no_direct_use"] % "/set"
         )
         return
-    if topic_id is None and sub.message_thread_id is None:
+    # no id resets a topic set before (upstream), else only an id >= 0 (0 and 1 mean General)
+    topic_id = 0 if not topic_id_str and sub.message_thread_id else parse_topic_id(topic_id_str)
+    if topic_id is None:
         await respond_to_event(
             event, i18n[lang]["cmd_set_topic_usage_prompt_html"], parse_mode="html"
         )
+        return
+    try:
+        topic_id = await check_topic(chat_id, topic_id)
+    except inner.chats.TopicInvalid:  # the topic stays as it was
+        await respond_to_event(event, i18n[lang]["menu_err_topic_ref"])
         return
     await inner.customization.set_sub_topic(sub, topic_id)
     await respond_to_event(
@@ -717,7 +792,7 @@ async def cmd_set_default_topic(
     chat_id: Optional[int] = None,
     **__,
 ):
-    """Command to set the default forum topic for all bot messages.
+    """Command to set the forum topic for new subscriptions of a chat.
 
     Usage: /set_default_topic [topic_id]
     - topic_id: The forum topic ID (get from topic URL or @RawDataBot)
@@ -726,18 +801,10 @@ async def cmd_set_default_topic(
     chat_id = chat_id or event.chat_id
     callback_tail = get_callback_tail(event, chat_id)
 
-    # Parse topic_id from command
-    from .utils import parse_command
-
     args = parse_command(event.raw_text, strip_inline_header=True)
+    topic_id = parse_topic_id(args[-1]) if len(args) >= 2 else None
 
-    topic_id = None
-    if len(args) >= 2:
-        topic_id_str = args[-1].strip()
-        if topic_id_str.lstrip("-").isdigit():
-            topic_id = int(topic_id_str)
-
-    # If no topic_id provided, show usage
+    # only an id >= 0 (0 and 1 mean General)
     if topic_id is None:
         await respond_to_event(
             event,
@@ -745,109 +812,22 @@ async def cmd_set_default_topic(
             parse_mode="html",
         )
         return
+    try:
+        topic_id = await check_topic(chat_id, topic_id)
+    except inner.chats.TopicInvalid:  # the default stays as it was
+        await respond_to_event(event, i18n[lang]["menu_err_topic_ref"])
+        return
 
-    # Set topic_id to None if it's 0 (General)
-    actual_topic_id = topic_id if topic_id != 0 else None
-
-    await inner.utils.set_user_default_topic(chat_id, actual_topic_id)
-
-    # Send confirmation
-    if actual_topic_id is None:
-        topic_name = i18n[lang]["set_default_topic_general"]
-    else:
-        topic_name = str(topic_id)
+    await inner.utils.set_user_default_topic(chat_id, topic_id)
 
     await respond_to_event(
         event,
-        i18n[lang]["set_default_topic_success"] % topic_name,
+        i18n[lang]["set_default_topic_success"]
+        % (i18n[lang]["set_default_topic_general"] if topic_id is None else topic_id),
         buttons=(
             Button.inline(
                 i18n[lang]["other_settings_button"],
                 data=f"set_default{callback_tail}",
             ),
         ),
-    )
-
-
-@command_gatekeeper(only_manager=False)
-async def callback_show_default_topic(
-    event: TypeEventCb,
-    *_,
-    lang: Optional[str] = None,
-    chat_id: Optional[int] = None,
-    **__,
-):
-    """Callback handler to show default topic selection menu."""
-    chat_id = chat_id or event.chat_id
-    callback_tail = get_callback_tail(event, chat_id)
-
-    # Get forum topics for the chat
-    topics = await inner.utils.get_forum_topics(chat_id)
-    if not topics:
-        await event.answer(i18n[lang]["set_default_topic_not_forum"], alert=True)
-        return
-
-    # Build buttons for topic selection
-    buttons = []
-    for topic_id, topic_title in topics:
-        buttons.append(
-            [
-                Button.inline(
-                    topic_title,
-                    data=f"set_def_topic={topic_id}{callback_tail}",
-                )
-            ]
-        )
-    # Add "General" option (no topic = General)
-    buttons.append(
-        [
-            Button.inline(
-                i18n[lang]["set_default_topic_general"],
-                data=f"set_def_topic=0{callback_tail}",
-            )
-        ]
-    )
-    # Add back button
-    buttons.append(
-        [Button.inline(f"< {i18n[lang]['back']}", data=f"set_default{callback_tail}")]
-    )
-
-    await event.edit(
-        i18n[lang]["set_default_topic_prompt"],
-        buttons=buttons,
-    )
-
-
-@command_gatekeeper(only_manager=False)
-async def callback_set_default_topic(
-    event: TypeEventCb,
-    *_,
-    lang: Optional[str] = None,
-    chat_id: Optional[int] = None,
-    **__,
-):
-    """Callback handler for setting default topic."""
-    chat_id = chat_id or event.chat_id
-
-    # Parse callback data: set_def_topic={topic_id}
-    data = event.data.decode()
-    topic_id_str = data.split("=")[1].split("%")[0] if "=" in data else "0"
-    topic_id = int(topic_id_str) if topic_id_str.lstrip("-").isdigit() else 0
-
-    # Set topic_id to None if it's 0 (General)
-    topic_id = topic_id if topic_id != 0 else None
-
-    await inner.utils.set_user_default_topic(chat_id, topic_id)
-
-    # Get topic name for confirmation message
-    if topic_id is None:
-        topic_name = i18n[lang]["set_default_topic_general"]
-    else:
-        topics = await inner.utils.get_forum_topics(chat_id)
-        topic_name = next(
-            (name for tid, name in topics if tid == topic_id), str(topic_id)
-        )
-
-    await event.edit(
-        i18n[lang]["set_default_topic_success"] % topic_name,
     )

@@ -24,7 +24,7 @@ from itertools import chain, repeat
 from typing import Any, Optional, Union
 
 from telethon import Button
-from telethon.tl import functions
+from telethon.tl import types
 from telethon.tl.types import KeyboardInlineButton
 
 try:
@@ -38,6 +38,24 @@ from ...i18n import i18n
 logger = log.getLogger("RSStT.command")
 
 emptyButton = Button.inline(" ", data="null")
+COPY_TEXT_MAX_LEN = 256  # Bot API CopyTextButton.text: 1-256 characters
+
+
+def cut_text(text: str, limit: int = 28) -> str:
+    """A title short enough for a button."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def disabled_button(text: str) -> KeyboardInlineButton:
+    """A decorative button that does nothing when tapped (page counter, current choice)."""
+    return KeyboardInlineButton(text, types.InlineButtonTypeDisabled())
+
+
+def copy_button(text: str, value: str) -> Optional[KeyboardInlineButton]:
+    """A button copying `value` to the clipboard; None if Telegram would reject it (the whole edit would fail)."""
+    if not value or len(value) > COPY_TEXT_MAX_LEN:
+        return None
+    return KeyboardInlineButton(text, types.InlineButtonTypeCopy(copy_text=value))
 
 
 def parse_hashtags(text: str) -> list[str]:
@@ -122,6 +140,15 @@ def formatting_time(
         + (f"{minutes}min" if minutes > 0 or long else "")
         + (f"{seconds}s" if seconds > 0 or long else "")
     )
+
+
+def localized_duration(minutes: int, lang: Optional[str] = None) -> str:
+    """A duration for the menu in the words of the language: '1 ч 30 мин' (formatting_time gives '1h30min')."""
+    l10n = i18n[lang]
+    days, rest = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(rest, 60)
+    parts = (("menu_days", days), ("menu_hours", hours), ("menu_minutes", minutes))
+    return " ".join(l10n[key] % n for key, n in parts if n) or l10n["menu_minutes"] % 0
 
 
 def arrange_grid(
@@ -220,7 +247,6 @@ def get_page_buttons(
     page_count: int,
     get_page_callback: str,
     total_count: Optional[int] = None,
-    display_cancel: bool = False,
     lang: Optional[str] = None,
     tail: str = "",
 ) -> list[Button]:
@@ -235,9 +261,7 @@ def get_page_buttons(
         )
         if page_number > 1
         else emptyButton,
-        Button.inline(f"{page_info} | {i18n[lang]['cancel']}", data="cancel")
-        if display_cancel
-        else Button.inline(page_info, data="null"),
+        disabled_button(page_info),
         Button.inline(
             f"{i18n[lang]['next_page']} >",
             data=f"{get_page_callback}|{page_number + 1}{tail}",
@@ -287,7 +311,7 @@ async def get_sub_choosing_buttons(
 
     buttons_to_arrange = tuple(
         Button.inline(
-            _sub.title or _sub.feed.title,
+            ("⏸ " if _sub.state == 0 else "") + cut_text(_sub.title or _sub.feed.title, 64),
             data=f"{callback}={_sub.id}"
             + (f"|{page_number}" if callback_contain_page_num else "")
             + tail,
@@ -301,12 +325,13 @@ async def get_sub_choosing_buttons(
         page_count=page_count,
         get_page_callback=get_page_callback,
         total_count=sub_count,
-        display_cancel=True,
         lang=lang,
         tail=tail,
     )
+    # "m:h" is the menu home (command.ui), spelt out here: inner must not import command.ui
+    home_row = (Button.inline(i18n[lang]["menu_btn_home"], data=f"m:h{tail}"),)
 
-    return buttons + (tuple(page_buttons),) if page_buttons else buttons
+    return buttons + (tuple(page_buttons), home_row)
 
 
 async def update_interval(feed: Union[db.Feed, db.Sub, int]):
@@ -476,21 +501,6 @@ async def activate_or_deactivate_sub(
     return sub
 
 
-async def get_forum_topics(chat_id: int) -> list[tuple[int, str]]:
-    """
-    Get the list of forum topics for a chat.
-
-    Note: Telegram Bot API does not allow bots to use GetForumTopicsRequest.
-    This function always returns an empty list for bots.
-
-    :param chat_id: chat id (must be a forum-enabled group)
-    :return: list of (topic_id, topic_title) tuples - always empty for bots
-    """
-    # Telegram Bot API restricts GetForumTopicsRequest for bots
-    # Users need to manually input topic IDs
-    return []
-
-
 async def set_user_default_topic(user_id: int, topic_id: Optional[int]) -> db.User:
     """
     Set the default forum topic for a user/chat.
@@ -527,7 +537,8 @@ async def activate_or_deactivate_all_subs(
             feed.next_check_time = None
             feeds_to_update.append(feed)
         tasks.append(update_interval(feed))
-    await db.Sub.bulk_update(subs, ["state"])
+    if subs:  # tortoise 1.x fails on a bulk_update of nothing
+        await db.Sub.bulk_update(subs, ["state"])
     if feeds_to_update:
         await db.Feed.bulk_update(
             feeds_to_update, ["state", "error_count", "next_check_time"]

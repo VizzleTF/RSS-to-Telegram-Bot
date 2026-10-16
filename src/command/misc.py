@@ -19,11 +19,13 @@ from __future__ import annotations
 from contextlib import suppress
 from typing import Optional
 
+from cachetools import TTLCache
 from telethon import Button, events, types
 from telethon.errors import RPCError
+from telethon.utils import resolve_id
 
 from .. import db, env
-from ..i18n import get_commands_list, i18n
+from ..i18n import ALL_LANGUAGES, get_commands_list, i18n
 from . import inner
 from .types import *
 from .utils import (
@@ -37,17 +39,57 @@ from .utils import (
 )
 
 
+# chat id -> True: the bot added to a group may come twice (service message and participant update)
+_welcomed: TTLCache = TTLCache(maxsize=256, ttl=60)
+
+
 @command_gatekeeper(only_manager=False, ignore_tg_lang=True)
 async def cmd_start(
     event: TypeEventCollectionMsgOrChatAction,
     *_,
     lang=None,
+    chat_id: Optional[int] = None,
     **__,
 ):
-    if lang is None:
-        await cmd_lang.__wrapped__(event)
+    from . import menu_home, ui  # late import: customization imports this module
+
+    chat_id = chat_id or event.chat_id
+    if isinstance(event, TypeEventChatAction):  # added to a group, or the group became a supergroup
+        if chat_id in _welcomed:
+            return
+        _welcomed[chat_id] = True
+        if lang is None:
+            adder = (
+                await event.action_message.get_sender() if event.action_message else None
+            )
+            lang = i18n.get_fallback_l10n(getattr(adder, "lang_code", None)).lang_code
+        await event.respond(  # to General
+            i18n[lang]["menu_group_welcome_html"],
+            parse_mode="html",
+            buttons=Button.url(
+                i18n[lang]["menu_btn_settings_dm"],
+                ui.bot_link(f"g{resolve_id(chat_id)[0]}"),
+            ),
+        )
         return
-    await cmd_or_callback_help.__wrapped__(event, lang=lang)
+
+    if lang is None:  # no language picker: take the one of the Telegram app
+        sender = await event.get_sender()
+        lang = i18n.get_fallback_l10n(getattr(sender, "lang_code", None)).lang_code
+        if event.is_private:
+            await db.User.update_or_create(defaults={"lang": lang}, id=chat_id)
+            # a chat scope outranks the scopes of all users, so only the managers get one (their own commands);
+            # the commands of the others follow the scopes and languages lazy() sets
+            if event.sender_id in env.MANAGER:
+                try:
+                    await set_bot_commands(
+                        scope=types.BotCommandScopePeer(await event.get_input_chat()),
+                        lang_code="",
+                        commands=get_commands_list(lang=lang, manager=True),
+                    )
+                except RPCError as e:
+                    logger.warning(f"Failed to set the commands of {chat_id}: {e}")
+    await menu_home.cmd_menu.__wrapped__(event, lang=lang, chat_id=chat_id)
 
 
 @command_gatekeeper(only_manager=False)
@@ -73,18 +115,31 @@ async def callback_set_lang(
     chat_id: Optional[int] = None,
     **__,
 ):  # callback data: set_lang={lang_code}
+    from . import menu_home  # late import: customization imports this module
+
     chat_id = chat_id or event.chat_id
     lang, _ = parse_callback_data_with_page(event.data)
-    welcome_msg = i18n[lang]["welcome_prompt"]
+    if lang not in ALL_LANGUAGES:
+        await event.answer(i18n[None]["action_invalid"], alert=True)
+        return
     await db.User.update_or_create(defaults={"lang": lang}, id=chat_id)
-    await set_bot_commands(
-        scope=types.BotCommandScopePeer(await event.get_input_chat()),
-        lang_code="",
-        commands=get_commands_list(lang=lang, manager=chat_id in env.MANAGER),
-    )
+    own = chat_id == event.chat_id
+    # the commands of this DM only, and of a manager only (see cmd_start)
+    if event.is_private and own and event.sender_id in env.MANAGER:
+        await set_bot_commands(
+            scope=types.BotCommandScopePeer(await event.get_input_chat()),
+            lang_code="",
+            commands=get_commands_list(lang=lang, manager=True),
+        )
     logger.info(f"Changed language to {lang} for {chat_id}")
-    help_button = Button.inline(text=i18n[lang]["cmd_description_help"], data="help")
-    await event.edit(welcome_msg, buttons=help_button)
+    if own:
+        await menu_home.show_home(event, lang=lang, chat_id=chat_id)
+        return
+    # the language of a connected chat is the one of its posts, the menu stays in the language of the viewer
+    viewer_lang = __.get("lang")
+    await menu_home.show_home(
+        event, lang=viewer_lang, chat_id=chat_id, toast=i18n[viewer_lang]["menu_saved"]
+    )
 
 
 @command_gatekeeper(only_manager=False)
@@ -97,12 +152,17 @@ async def cmd_or_callback_help(
     msg = i18n[lang][
         "manager_help_msg_html" if event.chat_id in env.MANAGER else "help_msg_html"
     ]
+    buttons = None
     if event.is_private:
         msg += "\n\n" + i18n[lang]["usage_in_channel_or_group_prompt_html"]
+        # "m:h" is the menu home (command.ui)
+        buttons = Button.inline(i18n[lang]["menu_btn_home"], data="m:h")
     await (
-        respond_to_event(event, msg, parse_mode="html", link_preview=False)
+        respond_to_event(
+            event, msg, parse_mode="html", link_preview=False, buttons=buttons
+        )
         if isinstance(event, TypeEventMsg) or not hasattr(event, "edit")
-        else event.edit(msg, parse_mode="html", link_preview=False)
+        else event.edit(msg, parse_mode="html", link_preview=False, buttons=buttons)
     )
 
 

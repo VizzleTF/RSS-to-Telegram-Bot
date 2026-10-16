@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Optional
 
 from telethon import Button
@@ -44,14 +45,15 @@ async def cmd_sub(
     *_,
     lang: Optional[str] = None,
     chat_id: Optional[int] = None,
+    urls: Optional[Sequence[str]] = None,
     **__,
 ):
+    """:param urls: the links to subscribe instead of those in the message (menu input, domains made URLs)"""
     chat_id = chat_id or event.chat_id
 
     await check_sub_limit(event, user_id=chat_id, lang=lang)
 
-    args = parse_command(event.raw_text)
-    filtered_urls = inner.utils.filter_urls(args)
+    filtered_urls = urls or inner.utils.filter_urls(parse_command(event.raw_text))
 
     allow_reply = (event.is_private or event.is_group) and chat_id == event.chat_id
     prompt = (
@@ -93,7 +95,35 @@ async def cmd_sub(
         await msg.edit(prompt, parse_mode="html")
         return
 
-    await send_success_and_failure_msg(msg, **sub_result, lang=lang, edit=True)
+    # new feeds go to the forum topic the command was sent in, else to the topic for new feeds of the chat
+    await inner.chats.apply_new_feed_topic(
+        chat_id,
+        [sub_d["sub"].id for sub_d in sub_result["sub_d_l"] if sub_d["sub"]],
+        inner.chats.thread_of(event.message) if event.is_group else None,
+    )
+
+    callback_tail = get_callback_tail(event, chat_id)
+    buttons = (
+        (
+            (
+                Button.inline(
+                    i18n[lang][
+                        "menu_btn_my_feeds"
+                        if chat_id == event.sender_id
+                        else "menu_btn_chat_feeds"
+                    ],
+                    data=f"get_set_page|1{callback_tail}",
+                ),
+                Button.inline(i18n[lang]["menu_btn_home"], data=f"m:h{callback_tail}"),
+            ),
+        )
+        # no menu in a channel: it lives in a DM
+        if event.is_private or event.is_group
+        else None
+    )
+    await send_success_and_failure_msg(
+        msg, **sub_result, lang=lang, edit=True, buttons=buttons
+    )
 
 
 @command_gatekeeper(only_manager=False)
@@ -174,7 +204,11 @@ async def cmd_or_callback_unsub_all(
                         data=f"unsub_all{callback_tail}",
                     )
                 ],
-                [Button.inline(i18n[lang]["unsub_all_cancel"], data="cancel")],
+                [
+                    Button.inline(
+                        i18n[lang]["unsub_all_cancel"], data=f"m:h{callback_tail}"
+                    )
+                ],
             ],
         )
         return
@@ -269,19 +303,6 @@ async def callback_get_unsub_page(
 ):  # callback data = get_unsub_page|{page_number}
     chat_id = chat_id or event.chat_id
     callback_tail = get_callback_tail(event, chat_id)
-    if not page:
-        _, page = parse_callback_data_with_page(event.data)
-    buttons = await inner.utils.get_sub_choosing_buttons(
-        chat_id,
-        page,
-        callback="unsub",
-        get_page_callback="get_unsub_page",
-        lang=lang,
-        tail=callback_tail,
-    )
-    await event.edit(
-        None if buttons else i18n[lang]["no_subscription"], buttons=buttons
-    )
     if not page:
         _, page = parse_callback_data_with_page(event.data)
     buttons = await inner.utils.get_sub_choosing_buttons(

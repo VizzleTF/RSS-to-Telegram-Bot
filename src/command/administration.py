@@ -20,14 +20,16 @@ from typing_extensions import Final
 
 import asyncio
 import re
+from contextlib import suppress
 from telethon import Button
+from telethon.errors import MessageNotModifiedError
 from telethon.tl import types
 from telethon.utils import get_peer_id
 
 from .. import web, db, env
 from ..i18n import i18n
 from ..parsing.post import get_post_from_entry
-from .utils import command_gatekeeper, parse_command, logger, parse_customization_callback_data
+from .utils import command_gatekeeper, escape_html, parse_command, logger, parse_customization_callback_data
 from . import inner
 from .types import *
 
@@ -35,6 +37,28 @@ SELECTED_EMOJI: Final = '🔘'
 UNSELECTED_EMOJI: Final = '⚪️'
 
 parseKeyValuePair = re.compile(r'^/\S+\s+([^\s=]+)(?:\s*=\s*|\s+)?(.+)?$')
+
+
+def option_in_range(key: str, value) -> bool:
+    """The bounds the admin menu and /set_option keep an option within (an interval below 1 breaks the scheduler)."""
+    if key in ('multiuser', 'lazy_media_validation'):
+        return value in (0, 1)  # stored as int, synced to env as bool
+    if key == 'minimal_interval':
+        return isinstance(value, int) and value >= 1
+    if key == 'default_interval':
+        return isinstance(value, int) and value >= db.EffectiveOptions.minimal_interval
+    if key in ('user_sub_limit', 'channel_or_group_sub_limit'):
+        return isinstance(value, int) and value >= -1
+    return True
+
+
+async def on_option_set(key: str) -> None:
+    """Apply a changed option (set or reset) where it is not read at run time."""
+    if key == 'default_interval':
+        all_feeds = await db.Feed.filter(state=1)
+        for feed in all_feeds:
+            env.loop.create_task(inner.utils.update_interval(feed))
+        logger.info("Flushed the interval of all feeds")
 
 
 @command_gatekeeper(only_manager=True)
@@ -56,6 +80,8 @@ async def cmd_set_option(event: TypeEventMsgHint, *_, lang: Optional[str] = None
     key, value = kv.groups()
 
     try:
+        if not option_in_range(key, db.EffectiveOptions.cast(key, value)):
+            raise TypeError(i18n[lang]['menu_err_value_range'])
         await db.EffectiveOptions.set(key, value)
     except KeyError:
         await event.respond(f'ERROR: {i18n[lang]["option_key_invalid"]}')
@@ -68,11 +94,7 @@ async def cmd_set_option(event: TypeEventMsgHint, *_, lang: Optional[str] = None
 
     logger.info(f"Set option {key} to {value}")
 
-    if key == 'default_interval':
-        all_feeds = await db.Feed.filter(state=1)
-        for feed in all_feeds:
-            env.loop.create_task(inner.utils.update_interval(feed))
-        logger.info("Flushed the interval of all feeds")
+    await on_option_set(key)
 
     await event.respond(
         f'<b>{i18n[lang]["option_updated"]}</b>\n'
@@ -138,6 +160,22 @@ async def cmd_test(
         logger.warning("Sending failed:", exc_info=e)
         await event.respond('ERROR: ' + i18n[lang]['internal_error'])
         return
+
+
+async def test_feed(chat_id: int, url: str, lang: Optional[str] = None) -> Optional[str]:
+    """Send the first post of a feed to a chat as /test does; an error text (plain) or None."""
+    try:
+        wf = await web.feed_get(url, web_semaphore=False)
+        rss_d = wf.rss_d
+        if rss_d is None:
+            return wf.error.i18n_message(lang) if wf.error else f'ERROR: {i18n[lang]["internal_error"]}'
+        if not rss_d.entries:
+            return i18n[lang]['action_invalid']
+        await __send(chat_id, rss_d.entries[0], rss_d.feed.title, wf.url)
+    except Exception as e:  # FloodWaitError included: Message.send raises it now
+        logger.warning("Sending failed:", exc_info=e)
+        return f'ERROR: {i18n[lang]["internal_error"]}'
+    return None
 
 
 async def __send(chat_id, entry, feed_title, link):
@@ -227,7 +265,7 @@ async def cmd_user_info_or_callback_set_user(
     msg_text = '\n\n'.join(filter(None, (
         f"<b>{i18n[lang]['user_info']}</b>",
         '\n'.join(filter(None, (
-            name,
+            escape_html(name) if name else None,  # a name or title anybody may choose
             (f'{user_type} ' if user_type else '') + f'<code>{user_id}</code>',
             f'@{username}' if username else '',
         ))),
@@ -244,7 +282,7 @@ async def cmd_user_info_or_callback_set_user(
              f"({i18n[lang][f'user_state_description_{state}']})",
     )))
     buttons = (
-        None
+        ()
         if user_id in env.MANAGER
         else tuple(filter(None, (
             *(
@@ -265,18 +303,14 @@ async def cmd_user_info_or_callback_set_user(
                 f"({default_sub_limit if default_sub_limit > 0 else i18n[lang]['sub_limit_unlimited']})",
                 data=f"reset_sub_limit={user_id}",
             ),),
-            (Button.switch_inline(
-                i18n[lang]['set_sub_limit_to'],
-                query=f'/set_sub_limit {user_id} ',
-                same_peer=True,
-            ),),
+            (Button.inline(i18n[lang]['set_sub_limit_to'], data=f'ad:in=sl,{user_id},0'),),
         )))
-    )
-    await (
-        event.edit(msg_text, parse_mode='html', buttons=buttons)
-        if is_callback
-        else event.respond(msg_text, parse_mode='html', buttons=buttons)
-    )
+    ) + ((Button.inline(i18n[lang]['menu_btn_back_users'], data='ad:u|1'),),)
+    if not is_callback:
+        await event.respond(msg_text, parse_mode='html', buttons=buttons)
+        return
+    with suppress(MessageNotModifiedError):  # the same card again, e.g. "Allow" pressed twice
+        await event.edit(msg_text, parse_mode='html', buttons=buttons)
 
 
 @command_gatekeeper(only_manager=True)
@@ -306,10 +340,15 @@ async def cmd_set_sub_limit(event: TypeEventMsgHint, *_, lang: Optional[str] = N
         await event.respond(i18n[lang]['cmd_set_sub_limit_prompt_html'], parse_mode='html')
         return
     user_id, sub_limit = int(args[1]), int(args[2])
-    sub_limit = max(sub_limit, -1)
+    await set_sub_limit(user_id, sub_limit)
+    await cmd_user_info_or_callback_set_user.__wrapped__(event, user_id=user_id, lang=lang)
+    return
+
+
+async def set_sub_limit(user_id: int, sub_limit: int) -> None:
+    """Set the feed limit of a user or chat; any negative number means unlimited (-1)."""
+    sub_limit = min(max(sub_limit, -1), 32767)  # User.sub_limit is a SMALLINT
     user, user_created = await db.User.get_or_create(id=user_id, defaults={'lang': 'null', 'sub_limit': sub_limit})
     if not user_created:
         user.sub_limit = sub_limit
         await user.save()
-    await cmd_user_info_or_callback_set_user.__wrapped__(event, user_id=user_id, lang=lang)
-    return

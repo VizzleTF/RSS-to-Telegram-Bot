@@ -38,8 +38,13 @@ NEED_PRE_FILL = {
         ('https://github.com/Rongronggg9/RSS-to-Telegram-Bot/blob/dev/docs/formatting-settings.md',),
 }
 
-COMMANDS = ('sub', 'unsub', 'unsub_all', 'list', 'set', 'set_default', 'import', 'export', 'activate_subs',
-            'deactivate_subs', 'version', 'help', 'lang')
+COMMANDS = ('menu', 'sub', 'unsub', 'unsub_all', 'list', 'set', 'set_default', 'import', 'export', 'activate_subs',
+            'deactivate_subs', 'version', 'help', 'lang')  # all of them, for /help
+# the command menus of Telegram: the buttons do the rest
+PRIVATE_COMMANDS = ('menu', 'sub', 'list', 'set', 'import', 'export', 'help')
+ADMIN_COMMANDS = ('menu', 'sub', 'list', 'help')
+CHAT_COMMANDS = ('help',)
+SCOPE_COMMANDS = {'all': COMMANDS, 'private': PRIVATE_COMMANDS, 'admins': ADMIN_COMMANDS, 'chats': CHAT_COMMANDS}
 MANAGER_COMMANDS = ('test', 'set_option', 'user_info')
 REQUIRED_KEYS = {istr('lang_code'), istr('lang_native_name'), istr('select_lang_prompt')}
 
@@ -180,9 +185,11 @@ class _L10N:
 i18n = _I18N()
 
 
-def get_commands_list(lang: Optional[str] = None, manager: bool = False) -> list[types.BotCommand]:
+def get_commands_list(lang: Optional[str] = None, manager: bool = False,
+                      scope: str = 'private') -> list[types.BotCommand]:
+    """:param scope: 'all' | 'private' | 'admins' | 'chats', see SCOPE_COMMANDS"""
     commands = [types.BotCommand(command=command, description=i18n[lang][f'cmd_description_{command}'])
-                for command in COMMANDS]
+                for command in SCOPE_COMMANDS[scope]]
 
     if manager:
         commands.extend(types.BotCommand(command=command, description=i18n[lang][f'cmd_description_{command}'])

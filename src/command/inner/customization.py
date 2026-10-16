@@ -30,7 +30,9 @@ from .utils import (
     activate_or_deactivate_sub,
     arrange_grid,
     construct_hashtags,
-    formatting_time,
+    copy_button,
+    escape_html,
+    localized_duration,
     logger,
     update_interval,
 )
@@ -55,22 +57,40 @@ class TooManyHashtagsError(ValueError):
 
 
 async def get_sub_info(
-    sub: db.Sub, lang: Optional[str] = None, additional_guide: bool = False
+    sub: db.Sub,
+    lang: Optional[str] = None,
+    additional_guide: bool = False,
+    topic_label: Optional[str] = None,
 ) -> str:
+    """
+    HTML text of a sub card.
+
+    :param topic_label: the forum topic of the sub (plain text), None if the chat is not a forum
+    """
     if not isinstance(sub.feed, db.Feed):
         await sub.fetch_related("feed")
+    details = "\n".join(
+        filter(
+            None,
+            (
+                f"{i18n[lang]['subscription_title']}: {escape_html(sub.title)}"
+                if sub.title
+                else "",
+                f"{i18n[lang]['hashtags']}: {escape_html(construct_hashtags(sub.tags))}"
+                if sub.tags
+                else "",
+                i18n[lang]["menu_sub_topic_line"] % escape_html(topic_label)
+                if topic_label
+                else "",
+            ),
+        )
+    )
     return (
         f"<b>{i18n[lang]['subscription_info']}</b>\n\n"
-        f"{i18n[lang]['feed_title']}: {sub.feed.title}\n"
-        f"{i18n[lang]['feed_url']}: {sub.feed.link}"
-        + ("\n\n" if sub.title or sub.tags else "")
-        + (f"{i18n[lang]['subscription_title']}: {sub.title}" if sub.title else "")
-        + ("\n" if sub.title and sub.tags else "")
-        + (
-            f"{i18n[lang]['hashtags']}: {construct_hashtags(sub.tags)}"
-            if sub.tags
-            else ""
-        )
+        f"{i18n[lang]['feed_title']}: {escape_html(sub.feed.title)}\n"
+        # the Basic-auth password of a feed: the card may be shown in a group
+        f"{i18n[lang]['feed_url']}: {escape_html(env.mask_secrets(sub.feed.link))}"
+        + (f"\n\n{details}" if details else "")
         + (
             f"\n\n{i18n[lang]['default_emoji_header_description'] % (FALLBACK_TO_USER_DEFAULT_EMOJI,)}"
             if additional_guide
@@ -90,7 +110,15 @@ async def get_customization_buttons(
     lang: Optional[str] = None,
     page: Optional[int] = None,
     tail: str = "",
+    section: str = "main",
+    topic_label: Optional[str] = None,
 ) -> tuple[tuple[KeyboardInlineButton, ...], ...]:
+    """
+    Buttons of a sub card, or of the default settings of a user or chat (every option in one card).
+
+    :param section: of a sub card: 'main' (state, topic, title, interval...) or 'fmt' (formatting options)
+    :param topic_label: the forum topic of the sub (plain text), None if the chat is not a forum
+    """
     page = page or 1
     is_user = isinstance(sub_or_user, db.User)
     if is_user:
@@ -158,228 +186,180 @@ async def get_customization_buttons(
         else sub_or_user.display_entry_tags
     )
     style = sub_or_user.user.style if style_d else sub_or_user.style
-    buttons = (
+    interval_text = localized_duration(interval or db.EffectiveOptions.default_interval, lang)
+    # an action of callback_set: "set_default=<action>" for a user, "set=<id>,<action>|<page>" for a sub
+    data = (
+        (lambda action: f"set_default={action}{tail}")
+        if is_user
+        else (lambda action: f"set={sub_or_user.id},{action}|{page}{tail}")
+    )
+
+    def option(name: str, value: str, use_default: bool, action: str = None):
+        return Button.inline(
+            f"{i18n[lang][name]}: "
+            + (FALLBACK_TO_USER_DEFAULT_EMOJI if use_default else "")
+            + value,
+            data=data(action or name),
+        )
+
+    format_rows = (
+        (option("send_mode", i18n[lang][f"send_mode_{send_mode}"], send_mode_d),),
         (
-            Button.inline(
-                FALLBACK_TO_USER_DEFAULT_EMOJI + i18n[lang]["reset_all_button"],
-                data=f"reset_all_confirm{tail}",
-            )
-            if is_user
+            option(
+                "length_limit",
+                # the effective value: a sub using the default holds -100
+                str(length_limit)
+                if length_limit
+                else i18n[lang]["length_limit_unlimited"],
+                length_limit_d,
+            ),
+        ),
+        (
+            option(
+                "display_media",
+                i18n[lang][f"display_media_{display_media}"],
+                display_media_d,
+            ),
+        ),
+        (
+            option(
+                "display_title",
+                i18n[lang][f"display_title_{display_title}"],
+                display_title_d,
+            ),
+        ),
+        (
+            option(
+                "display_entry_tags",
+                i18n[lang][f"display_entry_tags_{display_entry_tags}"],
+                display_entry_tags_d,
+            ),
+        ),
+        (
+            option(
+                "display_via", i18n[lang][f"display_via_{display_via}"], display_via_d
+            ),
+        ),
+        (
+            option(
+                "display_author",
+                i18n[lang][f"display_author_{display_author}"],
+                display_author_d,
+            ),
+        ),
+        (
+            option(
+                "link_preview",
+                i18n[lang][f"link_preview_{link_preview}"],
+                link_preview_d,
+            ),
+            option("style", i18n[lang][f"style_{style}"], style_d),
+        ),
+    )
+    # "m:..." data are ops of the button menu (command.ui), spelt out: inner must not import command.ui
+    if is_user:
+        return (
+            (
+                Button.inline(
+                    FALLBACK_TO_USER_DEFAULT_EMOJI + i18n[lang]["reset_all_button"],
+                    data=f"reset_all_confirm{tail}",
+                ),
+            ),
+            (option("monitor_interval", interval_text, interval_d, "interval"),),
+            (
+                option(
+                    "notification",
+                    i18n[lang]["notification_normal" if notify else "notification_muted"],
+                    notify_d,
+                    "notify",
+                ),
+            ),
+            *format_rows,
+            (Button.inline(i18n[lang]["menu_btn_back"], data=f"m:ma{tail}"),),
+        )
+
+    sub_id = sub_or_user.id
+    if section == "fmt":
+        return (
+            *format_rows,
+            (
+                Button.inline(
+                    i18n[lang]["menu_btn_back"], data=f"set={sub_id}|{page}{tail}"
+                ),
+            ),
+        )
+
+    if not isinstance(sub_or_user.feed, db.Feed):
+        await sub_or_user.fetch_related("feed")
+    link = sub_or_user.feed.link
+    rows = (
+        (
+            Button.inline(i18n[lang]["menu_btn_pause"], data=data("activate"))
+            if sub_or_user.state == 1
             else Button.inline(
-                f"{i18n[lang]['status']}: "
-                + i18n[lang][
-                    "status_activated"
-                    if sub_or_user.state == 1
-                    else "status_deactivated"
-                ],
-                data=f"set={sub_or_user.id},activate|{page}{tail}",
+                i18n[lang]["menu_btn_resume"], data=data("activate"), style="success"
+            ),
+            Button.inline(
+                i18n[lang]["menu_btn_unsub"],
+                data=f"m:us={sub_id}|{page}{tail}",
+                style="danger",
             ),
         ),
         (
             Button.inline(
-                FALLBACK_TO_USER_DEFAULT_EMOJI + i18n[lang]["use_user_default_button"],
-                data=f"reset={sub_or_user.id}|{page}{tail}",
+                i18n[lang]["menu_btn_topic"] % topic_label,
+                data=f"m:tp={sub_id}|{page}{tail}",
             ),
         )
-        if not is_user and not all_default
+        if topic_label is not None
         else None,
         (
             Button.inline(
-                f"{i18n[lang]['monitor_interval']}: "
+                i18n[lang]["menu_btn_title"], data=f"m:in=t,{sub_id}|{page}{tail}"
+            ),
+            Button.inline(
+                i18n[lang]["menu_btn_hashtags"], data=f"m:in=h,{sub_id}|{page}{tail}"
+            ),
+        ),
+        (
+            Button.inline(
+                "⏱ "
                 + (FALLBACK_TO_USER_DEFAULT_EMOJI if interval_d else "")
-                + formatting_time(
-                    minutes=interval or db.EffectiveOptions.default_interval
-                ),
-                data=(
-                    f"set_default=interval{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},interval|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['notification']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if notify_d else "")
-                + i18n[lang]["notification_normal" if notify else "notification_muted"],
-                data=(
-                    f"set_default=notify{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},notify|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['send_mode']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if send_mode_d else "")
-                + i18n[lang][f"send_mode_{send_mode}"],
-                data=(
-                    f"set_default=send_mode{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},send_mode|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['length_limit']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if length_limit_d else "")
-                + (
-                    str(sub_or_user.length_limit)
-                    if length_limit
-                    else i18n[lang]["length_limit_unlimited"]
-                ),
-                data=(
-                    f"set_default=length_limit{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},length_limit|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['display_media']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if display_media_d else "")
-                + i18n[lang][f"display_media_{display_media}"],
-                data=(
-                    f"set_default=display_media{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},display_media|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['display_title']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if display_title_d else "")
-                + i18n[lang][f"display_title_{display_title}"],
-                data=(
-                    f"set_default=display_title{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},display_title|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['display_entry_tags']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if display_entry_tags_d else "")
-                + i18n[lang][f"display_entry_tags_{display_entry_tags}"],
-                data=(
-                    f"set_default=display_entry_tags{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},display_entry_tags|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['display_via']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if display_via_d else "")
-                + i18n[lang][f"display_via_{display_via}"],
-                data=(
-                    f"set_default=display_via{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},display_via|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['display_author']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if display_author_d else "")
-                + i18n[lang][f"display_author_{display_author}"],
-                data=(
-                    f"set_default=display_author{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},display_author|{page}{tail}"
-                ),
-            ),
-        ),
-        (
-            Button.inline(
-                f"{i18n[lang]['link_preview']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if link_preview_d else "")
-                + i18n[lang][f"link_preview_{link_preview}"],
-                data=(
-                    f"set_default=link_preview{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},link_preview|{page}{tail}"
-                ),
+                + interval_text,
+                data=data("interval"),
             ),
             Button.inline(
-                f"{i18n[lang]['style']}: "
-                + (FALLBACK_TO_USER_DEFAULT_EMOJI if style_d else "")
-                + i18n[lang][f"style_{style}"],
-                data=(
-                    f"set_default=style{tail}"
-                    if is_user
-                    else f"set={sub_or_user.id},style|{page}{tail}"
-                ),
+                (FALLBACK_TO_USER_DEFAULT_EMOJI if notify_d else "")
+                + i18n[lang]["menu_btn_notify_on" if notify else "menu_btn_notify_off"],
+                data=data("notify"),
             ),
         ),
-        None
-        if is_user
-        else (
-            Button.switch_inline(
-                f"{i18n[lang]['set_custom_title_button']}",
-                query=(
-                    f"/set_title {sub_or_user.user_id} {sub_or_user.id} "
-                    if tail
-                    else f"/set_title {sub_or_user.id} "
-                ),
-                same_peer=True,
-            ),
-            Button.switch_inline(
-                f"{i18n[lang]['set_custom_hashtags_button']}",
-                query=(
-                    f"/set_hashtags {sub_or_user.user_id} {sub_or_user.id} "
-                    if tail
-                    else f"/set_hashtags {sub_or_user.id} "
-                ),
-                same_peer=True,
-            ),
-        ),
+        (Button.inline(i18n[lang]["menu_btn_format"], data=data("fmt")),),
         (
-            Button.switch_inline(
-                f"{i18n[lang]['set_default_topic_button']}",
-                query=(
-                    f"/set_default_topic {sub_or_user.id} "
-                    if tail
-                    else "/set_default_topic "
-                ),
-                same_peer=True,
+            Button.inline(
+                FALLBACK_TO_USER_DEFAULT_EMOJI + i18n[lang]["use_user_default_button"],
+                data=f"reset={sub_id}|{page}{tail}",
             ),
         )
-        if is_user
-        else (
-            Button.switch_inline(
-                f"{i18n[lang]['set_custom_topic_button']}",
-                query=(
-                    f"/set_topic {sub_or_user.user_id} {sub_or_user.id} "
-                    if tail
-                    else f"/set_topic {sub_or_user.id} "
-                ),
-                same_peer=True,
-            ),
+        if not all_default
+        else None,
+        (
             Button.inline(
-                f"{i18n[lang]['require_topic']}: "
-                + i18n[lang][
-                    "require_topic_enabled"
-                    if sub_or_user.require_topic
-                    else "require_topic_disabled"
-                ],
-                data=f"set={sub_or_user.id},require_topic|{page}{tail}",
+                i18n[lang]["menu_btn_send_latest"], data=f"m:sm={sub_id}{tail}"
+            ),
+            # None when the URL is too long to copy or carries a password
+            copy_button(
+                i18n[lang]["menu_btn_copy_url"],
+                link if env.mask_secrets(link) == link else None,
             ),
         ),
-        (Button.inline(f"{i18n[lang]['cancel']}", data="cancel"),)
-        if is_user
-        else (
-            Button.inline(f"< {i18n[lang]['back']}", data=f"get_set_page|{page}{tail}"),
+        (
+            Button.inline(
+                i18n[lang]["menu_btn_back"], data=f"get_set_page|{page}{tail}"
+            ),
         ),
     )
-    return tuple(filter(None, buttons))
+    return tuple(tuple(filter(None, row)) for row in rows if row)
 
 
 async def get_set_interval_buttons(
@@ -449,22 +429,10 @@ async def get_set_interval_buttons(
         )
         + (
             (
-                Button.switch_inline(
-                    f"{i18n[lang]['set_custom_interval_button']}",
-                    query=(
-                        (
-                            f"/set_interval {sub_or_user.id} default "
-                            if tail
-                            else "/set_interval default "
-                        )
-                        if is_user
-                        else (
-                            f"/set_interval {sub_or_user.user_id} {sub_or_user.id} "
-                            if tail
-                            else f"/set_interval {sub_or_user.id} "
-                        )
-                    ),
-                    same_peer=True,
+                # the text input of the button menu (command.ui "m:in"), 0: the default interval
+                Button.inline(
+                    i18n[lang]["set_custom_interval_button"],
+                    data=f"m:in=i,{0 if is_user else sub_or_user.id}|{page}{tail}",
                 ),
             ),
         )
@@ -533,7 +501,7 @@ async def get_set_length_limit_buttons(
                     f"< {i18n[lang]['back']}",
                     data=f"set_default{tail}"
                     if is_user
-                    else f"set={sub_or_user.id}|{page}{tail}",
+                    else f"set={sub_or_user.id},fmt|{page}{tail}",  # back to the formatting section
                 ),
             ),
         )
@@ -619,11 +587,10 @@ async def set_sub_title(sub: db.Sub, title: Optional[str]) -> db.Sub:
 
 
 async def del_subs_title(subs: Union[Iterable[db.Sub], db.Sub]) -> int:
-    if isinstance(subs, db.Sub):
-        subs = (subs,)
+    subs = [subs] if isinstance(subs, db.Sub) else list(subs)
     for sub in subs:
         sub.title = None
-    return await db.Sub.bulk_update(subs, ["title"])
+    return await db.Sub.bulk_update(subs, ["title"]) if subs else 0
 
 
 async def set_sub_hashtags(
@@ -659,19 +626,4 @@ async def set_sub_topic(sub: db.Sub, topic_id: Optional[int]) -> db.Sub:
     sub.message_thread_id = topic_id
     await sub.save()
     logger.info(f"Subscription {sub.id} of {sub.user_id} topic changed to {topic_id}")
-    return sub
-
-
-async def set_sub_require_topic(sub: db.Sub) -> db.Sub:
-    """
-    Toggle the require_topic setting for a subscription.
-
-    :param sub: The subscription to update
-    :return: The updated subscription
-    """
-    sub.require_topic = not sub.require_topic
-    await sub.save()
-    logger.info(
-        f"Subscription {sub.id} of {sub.user_id} require_topic changed to {sub.require_topic}"
-    )
     return sub

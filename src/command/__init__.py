@@ -17,3 +17,5 @@
 from __future__ import annotations
 
 from . import opml, sub, utils, customization, administration, misc
+# ui first: the menu modules register their ops and input fields with it on import
+from . import ui, menu_home, menu_chats, menu_subs, menu_admin

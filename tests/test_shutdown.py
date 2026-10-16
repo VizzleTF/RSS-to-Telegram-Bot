@@ -79,6 +79,16 @@ def database(run):
         run(db.close())
 
 
+async def no_sleep(*_, **__):
+    pass
+
+
+def peer_commands_reset(run, entrypoint, done=True):
+    """Mark the one-time reset of the old per-chat command lists as done (or not): the test DB is shared."""
+    key = entrypoint.PEER_COMMANDS_RESET_KEY
+    run(db.Option.update_or_create(defaults={'value': '1'}, key=key) if done else db.Option.filter(key=key).delete())
+
+
 def test_bot_commands_are_set_only_when_changed(run, database, entrypoint, monkeypatch):
     sent = []
     fail = True
@@ -88,12 +98,11 @@ def test_bot_commands_are_set_only_when_changed(run, database, entrypoint, monke
         if fail:
             raise RPCError(request, 'FLOOD_WAIT_5', 420)
 
-    async def no_sleep(*_, **__):
-        pass
-
     monkeypatch.setattr(env, 'bot', fake_bot)
     monkeypatch.setattr(asyncio, 'sleep', no_sleep)
     stored = db.Option.filter(key=entrypoint.BOT_PROFILE_HASH_KEY)
+    run(stored.delete())  # the test DB is shared
+    peer_commands_reset(run, entrypoint)
 
     run(entrypoint.lazy())  # a failed request: retried on the next start
     assert len(sent) > 1
@@ -112,6 +121,105 @@ def test_bot_commands_are_set_only_when_changed(run, database, entrypoint, monke
     run(stored.update(value='changed profile'))
     run(entrypoint.lazy())
     assert len(sent) == count
+
+
+def test_bot_profile_covers_the_scopes_and_the_languages_in_use(run, database, entrypoint, monkeypatch):
+    from telethon.tl import functions, types
+
+    from src.i18n import ADMIN_COMMANDS, ALL_LANGUAGES, CHAT_COMMANDS, PRIVATE_COMMANDS, i18n
+
+    sent = []
+    manager, user = 5171, 5172
+
+    async def fake_bot(request):
+        sent.append(request)
+
+    monkeypatch.setattr(env, 'bot', fake_bot)
+    monkeypatch.setattr(asyncio, 'sleep', no_sleep)
+    monkeypatch.setattr(env, 'MANAGER', {manager})
+    stored = db.Option.filter(key=entrypoint.BOT_PROFILE_HASH_KEY)
+
+    async def setup():
+        await stored.delete()
+        await db.User.create(id=manager, lang='en')
+        await db.User.create(id=user, lang='ru')
+        return set(await db.User.all().values_list('lang', flat=True))
+
+    in_use = run(setup())
+    peer_commands_reset(run, entrypoint)
+    try:
+        run(entrypoint.lazy())
+    finally:
+        run(db.User.filter(id__in=(manager, user)).delete())
+        run(stored.delete())
+
+    commands = {
+        (type(r.scope), r.lang_code): r.commands for r in sent if isinstance(r, functions.bots.SetBotCommandsRequest)
+    }
+
+    def names(scope, lang_code=''):
+        return tuple(c.command for c in commands[scope, lang_code])
+
+    assert names(types.BotCommandScopeDefault) == names(types.BotCommandScopeUsers) == PRIVATE_COMMANDS
+    assert names(types.BotCommandScopeChatAdmins) == ADMIN_COMMANDS
+    assert names(types.BotCommandScopeChats) == CHAT_COMMANDS
+    assert names(types.BotCommandScopeUsers, 'ru') == PRIVATE_COMMANDS
+    assert commands[types.BotCommandScopeUsers, 'ru'][0].description == i18n['ru']['cmd_description_menu']
+    # only the languages in use get localized commands
+    unused = ({i18n[lang]['iso_639_code'] for lang in ALL_LANGUAGES}
+              - {i18n[lang]['iso_639_code'] for lang in in_use if lang in ALL_LANGUAGES} - {''})
+    assert unused and not unused & {lang_code for _, lang_code in commands}
+    peers = [r for r in sent if isinstance(getattr(r, 'scope', None), types.BotCommandScopePeer)]
+    assert [r.scope.peer.user_id for r in peers] == [manager]
+    assert {'menu', 'test', 'set_option', 'user_info'} <= {c.command for c in peers[0].commands}
+
+    infos = {r.lang_code: r for r in sent if isinstance(r, functions.bots.SetBotInfoRequest)}
+    assert infos.keys() == {'', 'ru'}
+    assert infos['ru'].about == i18n['ru']['menu_bot_about']
+    assert infos[''].description == i18n['en']['menu_bot_description']
+    channel, = (r for r in sent if isinstance(r, functions.bots.SetBotBroadcastDefaultAdminRightsRequest))
+    group, = (r for r in sent if isinstance(r, functions.bots.SetBotGroupDefaultAdminRightsRequest))
+    assert channel.admin_rights.post_messages and channel.admin_rights.edit_messages
+    assert group.admin_rights.manage_topics and not group.admin_rights.post_messages
+
+
+def test_old_peer_commands_are_reset_once(run, database, entrypoint, monkeypatch):
+    from telethon.tl import functions, types
+
+    manager, user, guest, group = 5181, 5182, 5183, -1005184
+    sent = []
+
+    class FakeBot:
+        async def __call__(self, request):
+            sent.append(request)
+
+        async def get_input_entity(self, peer):
+            if peer == -1000000000000:
+                raise ValueError('no access hash cached')
+            return types.InputPeerChannel(-1000000000000 - peer, 1)
+
+    monkeypatch.setattr(env, 'bot', FakeBot())
+    monkeypatch.setattr(asyncio, 'sleep', no_sleep)
+    monkeypatch.setattr(env, 'MANAGER', {manager})
+    peer_commands_reset(run, entrypoint, done=False)
+
+    async def setup():
+        for user_id, lang in ((manager, 'en'), (user, 'ru'), (guest, 'null'), (group, 'en'), (-1000000000000, 'en')):
+            await db.User.create(id=user_id, lang=lang)
+
+    run(setup())
+    try:
+        run(entrypoint.lazy())
+        resets = [r.scope.peer for r in sent if isinstance(r, functions.bots.ResetBotCommandsRequest)]
+        reset_ids = {getattr(p, 'user_id', None) or -1000000000000 - getattr(p, 'channel_id', 0) for p in resets}
+        assert {user, group} <= reset_ids and not {manager, guest} & reset_ids  # a manager keeps own commands
+        assert run(db.Option.filter(key=entrypoint.PEER_COMMANDS_RESET_KEY).exists())
+        sent.clear()
+        run(entrypoint.lazy())
+        assert not any(isinstance(r, functions.bots.ResetBotCommandsRequest) for r in sent)  # once
+    finally:
+        run(db.User.filter(id__in=(manager, user, guest, group, -1000000000000)).delete())
+        run(db.Option.filter(key=entrypoint.BOT_PROFILE_HASH_KEY).delete())
 
 
 async def test_cancelled_batch_cancels_its_tasks():
