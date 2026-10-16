@@ -252,7 +252,8 @@ MANAGER_PRIVILEGED: Final = __bool_parser(os.environ.get('MANAGER_PRIVILEGED'))
 
 TELEGRAPH_TOKEN: Final = __list_parser(os.environ.get('TELEGRAPH_TOKEN'))
 
-MULTIUSER: Final = __bool_parser(os.environ.get('MULTIUSER'), default_value=True)
+# personal bot by default; the manager can open it for everyone from the admin menu
+MULTIUSER: Final = __bool_parser(os.environ.get('MULTIUSER'), default_value=False)
 
 CRON_SECOND: Final = int(os.environ.get('CRON_SECOND') or 0) % 60
 
