@@ -24,11 +24,11 @@ import PIL.Image
 import PIL.ImageFile
 from PIL import UnidentifiedImageError
 from io import BytesIO, SEEK_END
-from asyncstdlib import lru_cache
+from cachetools import TTLCache
 
 from .. import env
-from ..compat import INT64_T_MAX
-from .req import get, _get
+from ..compat import INT64_T_MAX, cached_async
+from .req import get, _get, read_body
 from .utils import logger
 
 SOI: Final = b'\xff\xd8'
@@ -40,6 +40,7 @@ IMAGE_READ_BUFFER_SIZE: Final = 1
 PIL.ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 LRU_CACHE_MAXSIZE: Final = 1024
+CACHE_TTL: Final = 600  # failures (None) are cached too, so they must expire
 
 
 async def __medium_info_callback(response: aiohttp.ClientResponse) -> tuple[int, int]:
@@ -71,7 +72,10 @@ async def __medium_info_callback(response: aiohttp.ClientResponse) -> tuple[int,
                     chunk = await content.readany()
                     eof_flag = True
                 elif fetch_full:
-                    chunk = await content.read()
+                    # Only a small (<= IMAGE_MAX_FETCH_SIZE) or fully received body gets here, but it may still be a
+                    # compressed bomb: a real image needs nowhere near this limit, while all media of a post are
+                    # probed at once.
+                    chunk = await read_body(response, limit=64 * IMAGE_MAX_FETCH_SIZE)
                     eof_flag = True
                 else:
                     read_length = max(
@@ -136,7 +140,7 @@ async def __medium_info_callback(response: aiohttp.ClientResponse) -> tuple[int,
     return -1, -1
 
 
-@lru_cache(maxsize=1024)
+@cached_async(TTLCache(maxsize=LRU_CACHE_MAXSIZE, ttl=CACHE_TTL))
 async def get_medium_info(url: str) -> Optional[tuple[int, int, int, Optional[str]]]:
     if url.startswith('data:'):
         return None
@@ -248,7 +252,7 @@ async def _get_medium_info_via_weserv(url: str) -> Optional[tuple[int, int, int,
     return size, width, height, content_type
 
 
-@lru_cache(maxsize=LRU_CACHE_MAXSIZE)
+@cached_async(TTLCache(maxsize=LRU_CACHE_MAXSIZE, ttl=CACHE_TTL))
 async def get_medium_info_via_weserv(url: str) -> Optional[tuple[int, int, int, Optional[str]]]:
     url = construct_weserv_url(url, output_format='json')
     res = await _get_medium_info_via_weserv(url)
@@ -270,7 +274,7 @@ async def detect_image_dimension_via_weserv(url: str) -> tuple[int, int]:
 IMG_RELAY_SERVER_UPLOAD_TO_TELEGRAPH_PATH = 'upload_graph/'
 
 
-@lru_cache(maxsize=LRU_CACHE_MAXSIZE)
+@cached_async(TTLCache(maxsize=LRU_CACHE_MAXSIZE, ttl=CACHE_TTL))
 async def upload_to_telegraph(url: str) -> Optional[str]:
     try:
         resp = await get(

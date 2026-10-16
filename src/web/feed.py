@@ -25,14 +25,20 @@ from io import BytesIO
 from ssl import SSLError
 from functools import partial
 
-from .. import log
+from .. import env, log
 from ..aio_helper import run_async
-from ..compat import bozo_exception_removal_wrapper
+from ..compat import bozo_exception_removal_wrapper, nullcontext
 from .req import get
-from .utils import WebResponse, WebFeed, WebError, sentinel
+from .utils import WebResponse, WebFeed, WebError, PrivateNetworkError, BodyTooLargeError, sentinel
 
 FEED_ACCEPT: Final = 'application/rss+xml, application/rdf+xml, application/atom+xml, ' \
                      'application/xml;q=0.9, text/xml;q=0.8, text/*;q=0.7, application/*;q=0.6'
+
+# feedparser takes about 5 times the body size: parse large feeds one at a time, so that they cannot add up.
+# shortcut: bodies read and waiting for their turn are not counted by the read budget of read_body(),
+# lower HTTP_MAX_BODY_SIZE if many large feeds are checked at once.
+LARGE_FEED_SIZE: Final = 1024 * 1024
+_large_feed_parse_semaphore = asyncio.Semaphore(1)
 
 
 async def feed_get(url: str, timeout: Optional[float] = sentinel, web_semaphore: Union[bool, asyncio.Semaphore] = None,
@@ -71,12 +77,13 @@ async def feed_get(url: str, timeout: Optional[float] = sentinel, web_semaphore:
             return ret
 
         with BytesIO(rss_content) as rss_content_io:
-            rss_d = await run_async(
-                partial(bozo_exception_removal_wrapper,
-                        feedparser.parse, rss_content_io, sanitize_html=False,
-                        response_headers={k.lower(): v for k, v in resp.headers.items()}),
-                prefer_pool='thread' if len(rss_content) < 64 * 1024 else None
-            )
+            async with _large_feed_parse_semaphore if len(rss_content) > LARGE_FEED_SIZE else nullcontext():
+                rss_d = await run_async(
+                    partial(bozo_exception_removal_wrapper,
+                            feedparser.parse, rss_content_io, sanitize_html=False,
+                            response_headers={k.lower(): v for k, v in resp.headers.items()}),
+                    prefer_pool='thread' if len(rss_content) < 64 * 1024 else None
+                )
 
         if not rss_d.feed.get('title'):  # why there is no feed hospital?
             # feed.description cannot be used to determine if this is likely to be a feed since HTML tag <body> may be
@@ -89,6 +96,12 @@ async def feed_get(url: str, timeout: Optional[float] = sentinel, web_semaphore:
         ret.rss_d = rss_d
     except aiohttp.InvalidURL:
         ret.error = WebError(error_name='URL invalid', url=url, log_level=log_level)
+    except PrivateNetworkError:  # no base_error: the user must not learn anything about the network
+        # In a multi-user bot, telling it from a DNS failure would let anyone probe the internal names (the log has it).
+        ret.error = WebError(error_name='network error' if env.MULTIUSER else 'private network', url=url,
+                             log_level=log_level)
+    except BodyTooLargeError:
+        ret.error = WebError(error_name='body too large', url=url, log_level=log_level)
     except (asyncio.TimeoutError,
             aiohttp.ClientError,
             SSLError,

@@ -21,6 +21,7 @@ from typing_extensions import Final
 import aiohttp
 import aiohttp.abc
 import email.utils
+import errno
 import feedparser
 from contextlib import suppress
 from dataclasses import dataclass
@@ -102,6 +103,19 @@ class YummyCookieJar(aiohttp.abc.AbstractCookieJar):
     @property
     def host_only_cookies(self):
         return self.__real_cookie_jar.host_only_cookies
+
+
+class PrivateNetworkError(OSError):
+    """The SSRF guard refused to connect to a non-global address (see ALLOW_PRIVATE_NETWORKS)."""
+
+    def __init__(self, address: str):
+        # constant message: aiohappyeyeballs keeps the error type only if all attempts failed with the same message
+        super().__init__(errno.EACCES, 'Connection to a non-global address refused')
+        self.address = address
+
+
+class BodyTooLargeError(Exception):
+    """The response body exceeds HTTP_MAX_BODY_SIZE."""
 
 
 class WebError(Exception):

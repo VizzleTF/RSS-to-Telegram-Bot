@@ -19,6 +19,8 @@
         "network_error": "Ошибка сети",
         "internal_error": "Внутренняя ошибка",
         "status_code_error": "HTTP-ошибка",
+        "private_network": "Адрес во внутренней сети запрещён",
+        "body_too_large": "Слишком большой ответ",
         "uncaught_internal_error": "Неожиданная внутренняя ошибка",
         "operation_timeout_error": "Время операции истекло",
         "action_invalid": "Некорректное действие",

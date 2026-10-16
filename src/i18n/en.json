@@ -19,6 +19,8 @@
         "network_error": "Network error",
         "internal_error": "Internal error",
         "status_code_error": "HTTP status code error",
+        "private_network": "Private network address not allowed",
+        "body_too_large": "Response too large",
         "uncaught_internal_error": "Uncaught internal error",
         "operation_timeout_error": "Operation timeout",
         "action_invalid": "Action invalid",

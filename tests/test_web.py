@@ -5,6 +5,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from src import env
 from src.web import feed_get, get, get_medium_info
 from src.web.utils import YummyCookieJar
 
@@ -14,8 +15,9 @@ RSS = b'''<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><link
 
 
 @pytest.fixture
-def server(run):
-    """Local HTTP server: /feed (RSS + caching headers), /redirect (302 + Set-Cookie), /cookie, /img.png."""
+def server(run, monkeypatch):
+    """Local HTTP server: /feed (RSS + caching headers), /redirect (302 + Set-Cookie), /cookie, /img.png, /auth."""
+    monkeypatch.setattr(env, 'NETWORK_ALLOWLIST', ['127.0.0.0/8', '::1/128'])  # loopback despite the SSRF guard
     png = BytesIO()
     PIL.Image.new('RGB', (12, 34)).save(png, 'PNG')
 
@@ -36,12 +38,18 @@ def server(run):
     async def img(_):
         return web.Response(body=png.getvalue(), content_type='image/png')
 
+    async def auth(request):
+        if request.headers.get('Authorization') != 'Basic dTpw':  # u:p
+            raise web.HTTPUnauthorized()
+        return await feed(request)
+
     app = web.Application()
     app.router.add_get('/feed', feed)
     app.router.add_get('/redirect', redirect('/feed'))
     app.router.add_get('/redirect-cookie', redirect('/cookie'))
     app.router.add_get('/cookie', cookie)
     app.router.add_get('/img.png', img)
+    app.router.add_get('/auth', auth)
     # a hostname, not an IP: aiohttp.CookieJar drops cookies set by IP hosts
     srv = TestServer(app, host='localhost')
     run(srv.start_server())
@@ -77,3 +85,11 @@ def test_get_keeps_cookie_across_redirect(run, server):
 def test_get_medium_info(run, server):
     size, width, height, content_type = run(get_medium_info(str(server.make_url('/img.png'))))
     assert (width, height, content_type) == (12, 34, 'image/png') and size > 0
+
+
+def test_feed_get_basic_auth(run, server):
+    # credentials are sent and kept in the feed link: the monitor needs them on every later fetch
+    url = str(server.make_url('/auth').with_user('u').with_password('p'))
+    wf = run(feed_get(url))
+    assert wf.error is None and wf.status == 200
+    assert wf.url == url
