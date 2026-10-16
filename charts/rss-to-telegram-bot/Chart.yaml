@@ -1,15 +1,19 @@
 apiVersion: v2
 name: rss-to-telegram-bot
-description: A Helm chart for RSS-to-Telegram-Bot (RSStT)
+description: >-
+  RSS to Telegram Bot (RSStT fork with forum topic support).
+  Based on https://github.com/Rongronggg9/RSS-to-Telegram-Bot
 type: application
-version: 0.1.0
-appVersion: "2.10.0"
-home: https://github.com/Rongronggg9/RSS-to-Telegram-Bot
+# Bump on every release tag: CI refuses to overwrite a published chart version.
+version: 1.0.0
+# CI sets it from the release tag when packaging.
+appVersion: "3.0.0"
+home: https://github.com/VizzleTF/RSS-to-Telegram-Bot-2
 sources:
-  - https://github.com/Rongronggg9/RSS-to-Telegram-Bot
+  - https://github.com/VizzleTF/RSS-to-Telegram-Bot-2
 maintainers:
-  - name: Rongronggg9
-    url: https://github.com/Rongronggg9
+  - name: VizzleTF
+    url: https://github.com/VizzleTF
 keywords:
   - rss
   - telegram

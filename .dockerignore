@@ -1,0 +1,9 @@
+# Allowlist: the image needs only these. Everything else (.git, .env*, config/, tests/, charts/, docs/, venvs) stays out.
+*
+!LICENSE
+!requirements.txt
+!telegramRSSbot.py
+!scripts/health_check.py
+!src/
+**/__pycache__
+**/*.py[cod]

@@ -1,5 +1,7 @@
 # Advanced Settings
 
+All settings are environment variables. Put them into `.env` (Docker Compose, source), or into `secret` / `env` of the Helm chart.
+
 ## Env variables
 
 ### Required
@@ -23,7 +25,7 @@
 
 [telegram_api]: https://core.telegram.org/api/obtaining_api_id
 
-[telegraph_api]: https://api.telegra.ph/createAccount?short_name=RSStT&author_name=Generated%20by%20RSStT&author_url=https%3A%2F%2Fgithub.com%2FRongronggg9%2FRSS-to-Telegram-Bot
+[telegraph_api]: https://api.telegra.ph/createAccount?short_name=RSStT
 
 ### Network settings
 
@@ -43,13 +45,16 @@
 | `HTTP_CONCURRENCY_PER_HOST` | HTTP request concurrency per host (0=unlimited)       | `0`                            | `16`                                                |
 | `HTTP_MAX_LINE_SIZE`        | Maximum allowed size of lines in responses            | `32768`                        | `16384`                                             |
 | `HTTP_MAX_FIELD_SIZE`       | Maximum allowed size of header fields in responses    | `32768`                        | `16384`                                             |
+| `HTTP_MAX_BODY_SIZE`        | Maximum response size in bytes; bigger responses fail | `67108864`                     | `33554432` (32 MiB)                                 |
+| `ALLOW_PRIVATE_NETWORKS`    | Allow feeds on private and local addresses? [^14]     | `1`                            | `0`                                                 |
+| `NETWORK_ALLOWLIST`         | Private networks allowed anyway [^1] [^14]            | `192.168.1.10/32,10.0.0.0/24`  |                                                     |
 
 ### Misc settings
 
 | Key                           | Description                                                                 | Example                                       | Default                                         |
 |-------------------------------|-----------------------------------------------------------------------------|-----------------------------------------------|-------------------------------------------------|
 | `ERROR_LOGGING_CHAT`          | Chat (user/channel/group) ID for error logging.                             | `-1001234567890`                              | The first user ID in `MANAGER`                  |
-| `MULTIUSER`                   | Enable multi-user feature or not?                                           | `0`                                           | `1`                                             |
+| `MULTIUSER`                   | Let anyone use the bot (`1`) or only `MANAGER` (`0`)?                       | `1`                                           | `0`                                             |
 | `CRON_SECOND`                 | Run the feed monitoring task at the n-th second of each minute? (0-59)      | `30`                                          | `0`                                             |
 | `IMG_RELAY_SERVER`            | Media relay server (https://github.com/Rongronggg9/rsstt-img-relay) URL     | `https://wsrv.nl/?url=`                       | `https://rsstt-img-relay.rongrong.workers.dev/` |
 | `IMAGES_WESERV_NL`            | https://github.com/weserv/images instance                                   | `https://t0.nl/`                              | `https://wsrv.nl/`                              |
@@ -60,6 +65,9 @@
 | `MULTIPROCESSING`             | Enable multiprocessing (up to `min(3, CPU_COUNT)`) or not? [^9]             | `1`                                           | `0`                                             |
 | `EXECUTOR_NICENESS_INCREMENT` | The niceness increment of subprocesses (if `MULTIPROCESSING=1`) and threads | `5`                                           | `2`                                             |
 | `DEBUG`                       | Enable debug logging or not?                                                | `1`                                           | `0`                                             |
+| `LOG_FORMAT`                  | Log format: `text` or `json`                                                | `json`                                        | `text`                                          |
+| `RICH_MESSAGES`               | Experimental: send posts as Telegram rich messages                          | `1`                                           | `0`                                             |
+| `PORT`                        | Port of the HTTP server with `/healthz`, `/readyz` and `/metrics`           | `9000`                                        | `8848` in the image, off otherwise              |
 
 ## Manager options
 
@@ -79,10 +87,11 @@
 [^4]: Use with caution. Enabling it will enforce the bot to try to fetch feeds over IPv6 (fallback to IPv4 if failed), which may be helpful if your IPv4 address gets banned by some feed providers. If it is disabled (by default), the bot will still try to fetch feeds over IPv4 and IPv6, but there is no clear priority. You should firstly ensure that the bot has IPv6 connectivity, especially if run in docker.
 [^5]: Use with caution. May cause media validating and sending slightly unreliable. Meanwhile, effectively disable webpage title detection for `<iframe>` tags, instead, the title will always be URL hostname.
 [^6]: Use with caution. Help cut down network traffic further. If enabled, RSStT no longer fetches media and validates it. Effectively disable long-pic detection and partially disable icon detection.
-[^7]: Ref: [https://tortoise-orm.readthedocs.io/en/latest/databases.html](). Note that Railway.app will automatically fill this env variable.
+[^7]: Ref: <https://tortoise-orm.readthedocs.io/en/latest/databases.html>. Supported: `sqlite:` and `postgres://`.
 [^8]: Use with caution. If enabled, the bot manager can bypass the permission check before manipulating any users'/channels'/groups' subscriptions. The command format is like `/sub @username`, `/sub +9999999999` (ordinary user) or `/sub -1009999999999` (channel/group). Should only be used temporarily and be disabled after finishing the manipulation. This option is considered safe for bot users since the bot manager can always manipulate their subscriptions by manipulating the database manually.
 [^9]: Only valid when there are more than 1 CPU core, otherwise the process count is always `1`. Enabling multiprocessing may help improve the performance on multicore CPUs if there are tons of subscriptions but consumes more memory. If your VPS comes with multiple cores but the performance of each is poor, you may want to enable this feature.
 [^10]: After a user subscribes to a feed, the default monitoring interval is applied.
 [^11]: The minimal monitoring interval a user can set for a subscription.
 [^12]: The bot manager will not be limited by this value.
 [^13]: Once reached the limit, no more subscriptions can be created. However, existing subscriptions will not be removed even if reaching the limit. As a bot manager, you can enable `MANAGER_PRIVILEGED` mode to manually unsubscribe their subscriptions.
+[^14]: Blocks loopback, RFC 1918, link-local, `100.64.0.0/10`, IPv6 ULA and cloud metadata addresses, so a feed URL cannot reach services in your LAN or cluster. The check uses the resolved IP, redirects included. Set `ALLOW_PRIVATE_NETWORKS=1` or list the networks in `NETWORK_ALLOWLIST` to subscribe to a feed in your network, for example a local RSSHub.

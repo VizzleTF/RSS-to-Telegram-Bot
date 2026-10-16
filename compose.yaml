@@ -1,0 +1,19 @@
+# Quickstart: put TOKEN and MANAGER into .env next to this file, then run `docker compose up -d`.
+# All settings: https://github.com/VizzleTF/RSS-to-Telegram-Bot-2/blob/dev/docs/advanced-settings.md
+services:
+  rsstt:
+    image: ghcr.io/vizzletf/rss-to-telegram-bot-2:latest  # or :dev for the development branch
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # SQLite database and Telegram session. Create it first so it is owned by you: mkdir config
+      - ./config:/app/config
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # The image has a HEALTHCHECK on /healthz; `docker compose ps` shows its state.

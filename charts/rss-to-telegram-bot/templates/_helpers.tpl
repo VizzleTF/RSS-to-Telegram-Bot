@@ -1,14 +1,8 @@
-{{/*
-Expand the name of the chart.
-*/}}
-{{- define "rss-to-telegram-bot.name" -}}
+{{- define "rsstt.name" -}}
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{/*
-Create a default fully qualified app name.
-*/}}
-{{- define "rss-to-telegram-bot.fullname" -}}
+{{- define "rsstt.fullname" -}}
 {{- if .Values.fullnameOverride }}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" }}
 {{- else }}
@@ -21,29 +15,33 @@ Create a default fully qualified app name.
 {{- end }}
 {{- end }}
 
-{{/*
-Create chart name and version as used by the chart label.
-*/}}
-{{- define "rss-to-telegram-bot.chart" -}}
-{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{- define "rsstt.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "rsstt.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
 
-{{/*
-Common labels
-*/}}
-{{- define "rss-to-telegram-bot.labels" -}}
-helm.sh/chart: {{ include "rss-to-telegram-bot.chart" . }}
-{{ include "rss-to-telegram-bot.selectorLabels" . }}
-{{- if .Chart.AppVersion }}
+{{- define "rsstt.labels" -}}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
+{{ include "rsstt.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-{{- end }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
-{{/*
-Selector labels
-*/}}
-{{- define "rss-to-telegram-bot.selectorLabels" -}}
-app.kubernetes.io/name: {{ include "rss-to-telegram-bot.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{- define "rsstt.image" -}}
+{{- $ref := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) }}
+{{- if .Values.image.digest }}{{ $ref = printf "%s@%s" $ref .Values.image.digest }}{{ end }}
+{{- $ref }}
+{{- end }}
+
+{{- define "rsstt.secretName" -}}
+{{- .Values.existingSecret | default (include "rsstt.fullname" .) }}
+{{- end }}
+
+{{- define "rsstt.serviceEnabled" -}}
+{{- if or .Values.service.enabled .Values.serviceMonitor.enabled }}true{{ end }}
+{{- end }}
+
+{{/* Env value as a string. Numbers from values files arrive as float64 and would print as 1.2e+08. */}}
+{{- define "rsstt.str" -}}
+{{- if kindIs "float64" . }}{{ printf "%.0f" . }}{{ else }}{{ toString . }}{{ end }}
 {{- end }}

@@ -1,172 +1,169 @@
 # Deployment Guide
 
-## Preparation
+How to install, update and run the bot with Docker Compose, Helm or from source.
+For the shortest path, see the quickstarts in the [README](../README.md). Every setting is listed in [Advanced Settings](advanced-settings.md).
 
-> [!TIP]\
-> For more env variables and detailed information, read [Advanced Settings](advanced-settings.md).
+## What you need
 
-1. Turn to [@BotFather](https://t.me/BotFather), send `/newbot` create a new bot, then get its token (env variable: `TOKEN`). After that, send `/setinline`, select your bot, and reply with an inline placeholder you like to enable inline mode for your bot. For example, [@RSStT_Bot](https://t.me/RSStT_Bot) is using `Please input a command to continue...`.
-2. Turn to [@userinfobot](https://t.me/userinfobot) to get your user ID (env variable: `MANAGER`).
-3. [Get Telegraph API access tokens](https://api.telegra.ph/createAccount?short_name=RSStT&author_name=Generated%20by%20RSStT&author_url=https%3A%2F%2Fgithub.com%2FRongronggg9%2FRSS-to-Telegram-Bot) (env variable: `TELEGRAPH_TOKEN`). Refresh the page every time you get a new token. If you have a lot of subscriptions, make sure to get at least 5 tokens.
+- `TOKEN`: message [@BotFather](https://t.me/BotFather), send `/newbot` and copy the token.
+  To use the bot in inline mode, also send `/setinline` and pick a placeholder text.
+- `MANAGER`: your Telegram user ID. Send any message to [@userinfobot](https://t.me/userinfobot) to get it.
+- An amd64 or arm64 machine with about 256 MiB of free memory.
 
-## Option 1: Docker Compose
+By default only `MANAGER` can use the bot. Set `MULTIUSER=1` to open it to everyone.
 
-[![dockeri.co](https://dockerico.blankenship.io/image/rongronggg9/rss-to-telegram)](https://hub.docker.com/r/rongronggg9/rss-to-telegram)\
-[![Build status (master)](https://img.shields.io/github/actions/workflow/status/Rongronggg9/RSS-to-Telegram-Bot/publish-docker-image.yml?branch=master&label=build&logo=docker)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/actions/workflows/publish-docker-image.yml?query=branch%3Amaster)
-[![Build status (dev)](https://img.shields.io/github/actions/workflow/status/Rongronggg9/RSS-to-Telegram-Bot/publish-docker-image.yml?branch=dev&label=build%20%28dev%29&logo=docker)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/actions/workflows/publish-docker-image.yml?query=branch%3Adev)
+## Docker Compose
 
-> [!TIP]\
-> An x86_64 (amd64) or arm64v8 (aarch64) machine is required. If you need a VPS, [Vultr (affiliate link, w/ 14-days-valid $100 trial credit)](https://www.vultr.com/?ref=8947246-8H) High Performance (Intel) NVMe SSD Cloud Servers (starting at $6/month) are recommended.
+The image is `ghcr.io/vizzletf/rss-to-telegram-bot-2`. Tags: `latest` and `X.Y.Z` for releases, `dev` for the development branch, `sha-<commit>` for every build.
 
-### Deploy
+### Install
 
-```sh
-mkdir rsstt
-cd rsstt
-wget https://raw.githubusercontent.com/Rongronggg9/RSS-to-Telegram-Bot/dev/docker-compose.yml.sample -O docker-compose.yml
-vi docker-compose.yml  # fill in env variables
-docker-compose up -d
+Follow the [README quickstart](../README.md#quickstart-docker-compose). The files end up like this:
+
 ```
+rsstt/
+├── compose.yaml
+├── .env          # TOKEN, MANAGER and other settings, see .env.sample
+└── config/       # SQLite database and Telegram session, owned by uid 1000
+```
+
+The container runs as uid 1000 with a read-only file system. Only `./config` and `/tmp` are writable.
 
 ### Update
 
 ```sh
-docker-compose down
-docker-compose pull
-docker-compose up -d
+docker compose pull
+docker compose up -d
 ```
 
-## Option 2: Railway.app
+The bot upgrades its database on start. Back up `config/` before a major version update.
 
-> [!TIP]\
-> ~~Railway accounts without any verified payment method or prepaid balance can only consume 500 execution hours per month, which means that RSStT will be paused after 500 hours of uptime. To get rid of the execution time limit, either associate a credit/debit card to your account or prepaid $5 **once**. You will get $5 free credit each month without execution time limit, which is pretty enough for RSStT. Except the prepaid balance (if you don't want to associate a credit/debit card), hosting RSStT should be free of charge.~~\
-> [Railway no longer offers free plans](https://blog.railway.app/p/pricing-and-plans-migration-guide-2023). Deploying RSStT on Railway could cost you at least $5 per month (Hobby Plan).
+### Move from the upstream image
 
-### Deploy
+If you ran `rongronggg9/rss-to-telegram`, your data keeps working. The new image runs as a non-root user, so fix the owner of the data first:
 
-|                             master                              |                     dev (recommended)                     |
-|:---------------------------------------------------------------:|:---------------------------------------------------------:|
-| [![Deploy on Railway (master)][railway_button]][railway_master] | [![Deploy on Railway (dev)][railway_button]][railway_dev] |
+1. Stop the bot and back up the data:
 
-[railway_button]: https://railway.app/button.svg
+   ```sh
+   docker compose down
+   cp -a config config.bak
+   ```
 
-[railway_master]: https://railway.app/new/template/UojxgA?referralCode=PEOFMi
+2. Give the data to uid 1000:
 
-[railway_dev]: https://railway.app/new/template/1_Wcri?referralCode=PEOFMi
+   ```sh
+   sudo chown -R 1000:1000 config
+   ```
 
-After deployed, check the bot log to see if it is using PostgreSQL (`postgre`), otherwise, all the data will be lost when updating.
+3. Download the new [compose.yaml](../compose.yaml) next to the old file and move your env variables into `.env`.
+   The old default was `MULTIUSER=1`. Add `MULTIUSER=1` to `.env` if other people use your bot.
 
-_Please note that if you deploy RSStT without using the above buttons, you must manually add the PostgreSQL plug-in._
+4. Start it:
 
-### Update
+   ```sh
+   docker compose up -d
+   ```
 
-`https://railway.app/dashboard` -> your RSStT project -> `RSS-to-Telegram-Bot` -> `Settings` -> `Check for updates`
+### Use PostgreSQL
 
-## Option 3: ~~Heroku~~
-
-> [!TIP]\
-> ~~Heroku accounts with no verified payment method have only 550 hours of credit per month (about 23 days), and up to 1,000 hours per month with any verified payment methods.~~\
-> [Heroku no longer offers free plans](https://blog.heroku.com/next-chapter). Deploying RSStT on Heroku could cost you at least $16 per month ($7 for Heroku Dyno and $9 for Heroku Postgres). [Railway.app](#option-2-railwayapp) offers lower price and better performance.
-
-### Deploy
-
-|                            master                            |                   dev (recommended)                    |
-|:------------------------------------------------------------:|:------------------------------------------------------:|
-| [![Deploy to Heroku (master)][heroku_button]][heroku_master] | [![Deploy to Heroku (dev)][heroku_button]][heroku_dev] |
-
-[heroku_button]: https://www.herokucdn.com/deploy/button.svg
-
-[heroku_master]: https://heroku.com/deploy?template=https%3A%2F%2Fgithub.com%2FRongronggg9%2FRSS-to-Telegram-Bot%2Ftree%2Fmaster
-
-[heroku_dev]: https://heroku.com/deploy?template=https%3A%2F%2Fgithub.com%2FRongronggg9%2FRSS-to-Telegram-Bot%2Ftree%2Fdev
-
-### Update
-
-1. [Fork RSStT](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/fork) to your GitHub account.
-2. Use the instant deploy buttons above to deploy RSStT to Heroku.
-3. Switch the `Deployment method` to `GitHub` (`Deploy` tab -> `Deployment method`) and connect the app to your fork.
-4. Enable `Automatic deploys` (`Deploy` tab -> `Automatic deploys` -> `Enable Automatic Deploys`).
-5. Each time upstream updates, turn to your fork and switch to the branch you've deployed, then click `Fetch upstream` and `Fetch and merge`.
-
-## Option 4: Install from PyPI / Dirty run from source
-
-> [!IMPORTANT]\
-> It is **highly recommended** to [set up a virtual environment (`venv`)](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/).
-
-### System requirements
-
-> [!NOTE]\
-> RSStT is tested only under the recommended system requirements.
-
-|                      | **Minimum**           | **Recommended** |
-|----------------------|-----------------------|-----------------|
-| **Operating system** | Linux, Windows, macOS | Linux           |
-| **Architecture**     | x86_64, arm64         | x86_64          |
-| **Python (CPython)** | 3.9                   | 3.13            |
-| **Free memory**      | 128MB                 | \> 384MB        |
-
-### Prerequisites
-
-> [!NOTE]\
-> These fonts are used for HTML table rendering (to enable it, set the environment variable `TABLE_TO_IMAGE` to `1`). You may use WenQuanYi Zen Hei, WenQuanYI Micro Hei, Noto Sans CJK, Microsoft YaHei, or SimHei.
-
-#### Debian / Ubuntu
+Set `DATABASE_URL` in `.env`:
 
 ```sh
-sudo apt install -y fonts-wqy-microhei
+DATABASE_URL=postgres://user:password@host:5432/rsstt
 ```
 
-#### Other Linux distributions / Windows / macOS
+If the database is on your LAN or on the Docker host, nothing else is needed: the private network block applies to feeds, not to the database.
 
-You know what to do. However, I cannot guarantee that the fonts can be recognized properly by matplotlib.
+## Kubernetes (Helm)
 
-### Option 4.1: Install from PyPI
+The chart is published to `oci://ghcr.io/vizzletf/charts/rss-to-telegram-bot`. It needs Helm 3.18 or newer.
 
-[![PyPI](https://img.shields.io/pypi/v/rsstt?logo=pypi&logoColor=white&label=PyPI)](https://pypi.org/project/rsstt/)
-[![TestPyPI](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Ftest.pypi.org%2Fpypi%2Frsstt%2Fjson&query=%24.info.version&prefix=v&logo=pypi&logoColor=white&label=TestPyPI)](https://test.pypi.org/project/rsstt/)
-[![PyPI - Implementation](https://img.shields.io/pypi/implementation/rsstt?logo=python&label=&labelColor=white)](https://www.python.org)
-[![PyPI - Python Version](https://img.shields.io/pypi/pyversions/rsstt?logo=python&label=&labelColor=white)](https://www.python.org)\
-[![PyPI publish status](https://img.shields.io/github/actions/workflow/status/Rongronggg9/RSS-to-Telegram-Bot/publish-to-pypi.yml?label=publish&logo=pypi&logoColor=white)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/actions/workflows/publish-to-pypi.yml)
-[![TestPyPI publish status](https://img.shields.io/github/actions/workflow/status/Rongronggg9/RSS-to-Telegram-Bot/publish-to-test-pypi.yml?label=publish%20(TestPyPI)&logo=pypi&logoColor=white)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/actions/workflows/publish-to-test-pypi.yml)
-[![PyPI - Downloads](https://img.shields.io/pypi/dm/rsstt?logo=pypi&logoColor=white)](https://pypi.org/project/rsstt/)
+### Install
 
-> [!NOTE]\
-> The default config folder is `~/.rsstt`.
-
-> [!IMPORTANT]
-> * `python3 -m pip install -U rsstt` will install the latest **stable** version from [PyPI](https://pypi.org/project/rsstt), which **may be outdated**.
-> * `python3 -m pip install -U --extra-index-url https://test.pypi.org/simple rsstt` will install the latest **dev** version from [TestPyPI](https://test.pypi.org/project/rsstt), which is **always up-to-date**.
+Follow the [README quickstart](../README.md#quickstart-kubernetes-helm). To keep the token in the chart values instead of a Secret you made:
 
 ```sh
-python3 -m pip install -U pip setuptools wheel
-python3 -m pip install -U rsstt
-# python3 -m pip install -U --extra-index-url https://test.pypi.org/simple rsstt
-mkdir -p ~/.rsstt
-wget https://raw.githubusercontent.com/Rongronggg9/RSS-to-Telegram-Bot/dev/.env.sample -O ~/.rsstt/.env
-vi ~/.rsstt/.env  # fill in env variables
-python3 -m rsstt
+helm install rsstt oci://ghcr.io/vizzletf/charts/rss-to-telegram-bot -n rsstt --create-namespace \
+  --set secret.TOKEN='123456789:AAE...' --set secret.MANAGER=123456789
 ```
 
-### Option 4.2: Dirty run from source
+### What the chart sets up
 
-[![GitHub repo size](https://img.shields.io/github/repo-size/Rongronggg9/RSS-to-Telegram-Bot?logo=github)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/archive/refs/heads/dev.zip)
-[![GitHub release (latest SemVer including pre-releases)](https://img.shields.io/github/v/release/Rongronggg9/RSS-to-Telegram-Bot?include_prereleases&sort=semver&logo=github)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/releases)
-[![GitHub commits since latest release (by SemVer including pre-releases)](https://img.shields.io/github/commits-since/Rongronggg9/RSS-to-Telegram-Bot/latest?include_prereleases&sort=semver&logo=github)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/commits/dev)
-[![GitHub last commit (dev)](https://img.shields.io/github/last-commit/Rongronggg9/RSS-to-Telegram-Bot/dev?logo=github)](https://github.com/Rongronggg9/RSS-to-Telegram-Bot/commits/dev)
+| Resource | Default | Values |
+|---|---|---|
+| Deployment | 1 replica, `Recreate` strategy, non-root, read-only root file system | `resources`, `env`, `extraEnv`, `nodeSelector` |
+| Secret | Built from `secret`. Skipped when `existingSecret` is set | `secret`, `existingSecret` |
+| PersistentVolumeClaim | 1 GiB, kept on `helm uninstall` | `persistence.*` |
+| NetworkPolicy | Egress to DNS and the public internet only, no ingress | `networkPolicy.*` |
+| Service, ServiceMonitor | Off | `service.enabled`, `serviceMonitor.enabled` |
 
-> [!NOTE]
-> The default config folder is `./config`, default `.env` path is `./.env` (placing it inside the config folder is also supported).
+Values in `env` win over the same keys in the Secret. Pods restart on their own when the chart's Secret changes. When you change an `existingSecret`, run `kubectl rollout restart`.
+
+### Use PostgreSQL
+
+Put `DATABASE_URL` into the Secret and let the NetworkPolicy reach the database.
+
+A database at a fixed private IP:
+
+```yaml
+networkPolicy:
+  allowedCIDRs: [10.0.0.5/32]
+```
+
+A database inside the cluster, for example in namespace `db`:
+
+```yaml
+networkPolicy:
+  extraEgress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: db
+      ports:
+        - port: 5432
+          protocol: TCP
+```
+
+### Update and uninstall
 
 ```sh
-git clone https://github.com/Rongronggg9/RSS-to-Telegram-Bot.git
-cd RSS-to-Telegram-Bot
-python3 -m pip install -r requirements.txt
-cp .env.sample .env
-vi .env  # fill in env variables
-python3 -u telegramRSSbot.py
+helm upgrade rsstt oci://ghcr.io/vizzletf/charts/rss-to-telegram-bot -n rsstt --reuse-values
+helm uninstall rsstt -n rsstt  # the PVC stays; delete it by hand to drop the data
 ```
 
-### \* Advanced command line arguments
+## Health checks and metrics
 
-- `-h`, `--help`: show the help message and exit
-- `-c`, `--config`: path to the config folder
+The bot serves HTTP on `PORT` (8848 in the image):
+
+| Path | Returns 200 when |
+|---|---|
+| `/healthz` | The event loop and the feed scheduler are alive |
+| `/readyz` | The bot is connected to Telegram, the database answers and start-up is done |
+| `/metrics` | Always. Prometheus text format |
+
+Docker uses `/healthz` for the container health status. The Helm chart uses `/healthz` for the startup and liveness probes and `/readyz` for readiness.
+
+## Verify the image signature
+
+Release images and charts are signed with [cosign](https://docs.sigstore.dev/) keyless signing:
+
+```sh
+cosign verify ghcr.io/vizzletf/rss-to-telegram-bot-2:latest \
+  --certificate-identity-regexp '^https://github.com/VizzleTF/RSS-to-Telegram-Bot-2/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Run from source
+
+You need Python 3.14. To render tables as images (`TABLE_TO_IMAGE=1`), install a CJK font, for example `sudo apt install fonts-wqy-microhei` on Debian or Ubuntu.
+
+```sh
+git clone https://github.com/VizzleTF/RSS-to-Telegram-Bot-2.git
+cd RSS-to-Telegram-Bot-2
+python3.14 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.sample .env  # then fill in TOKEN and MANAGER
+.venv/bin/python -u telegramRSSbot.py
+```
+
+The config folder is `./config`. To use another one, pass `-c /path/to/config`. `-h` lists all arguments.

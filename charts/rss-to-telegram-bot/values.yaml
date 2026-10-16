@@ -1,70 +1,132 @@
-# Default values for rss-to-telegram-bot
-
-replicaCount: 1
+# The bot keeps one Telegram session and polls feeds on a schedule, so it always runs as a single
+# replica with the Recreate strategy. There is no replicaCount on purpose.
 
 image:
-  repository: rongronggg9/rss-to-telegram
+  repository: ghcr.io/vizzletf/rss-to-telegram-bot-2
+  # Empty means the chart's appVersion.
+  tag: ""
+  # Optional, e.g. "sha256:...". When set, the image is pulled by digest.
+  digest: ""
   pullPolicy: IfNotPresent
-  tag: "dev" # Use "latest" for stable version
 
 imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
-# Required configuration
-config:
-  # Telegram bot token from @BotFather (required)
-  token: ""
-  # Telegram user ID of the manager (required), can be semicolon-separated list
-  manager: ""
-  # Telegraph API tokens (optional, space or newline separated)
-  telegraphToken: ""
+# Name of an existing Secret with the bot's env vars (TOKEN at least, usually MANAGER too).
+# When set, the chart creates no Secret and `secret` below is ignored.
+existingSecret: ""
 
-# Advanced settings (optional)
-advancedConfig:
-  # Database URL (default: sqlite in /app/config/db.sqlite3)
-  # For PostgreSQL: postgres://username:password@host:port/db_name
-  databaseUrl: ""
-  # Telegram API credentials (optional)
-  apiId: ""
-  apiHash: ""
-  # Proxy settings
-  tProxy: ""
-  rProxy: ""
-  # Other settings
-  multiuser: ""
-  cronSecond: ""
-  errorLoggingChat: ""
-  debug: ""
+# Secret env vars. The chart puts every non-empty key into a Secret.
+# TOKEN is required unless existingSecret is set.
+secret:
+  # From @BotFather.
+  TOKEN: ""
+  # Your Telegram user ID (send any message to @userinfobot to get it). Several IDs: "111;222".
+  MANAGER: ""
+  # API_ID: ""
+  # API_HASH: ""
+  # TELEGRAPH_TOKEN: ""
+  # Default is SQLite in /app/config.
+  # DATABASE_URL: postgres://user:password@host:5432/rsstt
+  # T_PROXY: socks5://user:password@host:1080
+  # R_PROXY: socks5://user:password@host:1080
 
-# Port for health checks
+# Plain env vars, see docs/advanced-settings.md. On the same key they win over the Secret.
+env:
+  # 0: only MANAGER can use the bot. 1: anyone can.
+  MULTIUSER: "0"
+  # LOG_FORMAT: json
+  # ALLOW_PRIVATE_NETWORKS: "0"
+  # NETWORK_ALLOWLIST: 10.0.0.0/24
+
+# Extra env entries in Kubernetes format (valueFrom etc.).
+extraEnv: []
+# Extra envFrom sources, e.g. a ConfigMap or another Secret.
+extraEnvFrom: []
+
+# HTTP port for /healthz, /readyz and /metrics.
 port: 8848
 
-# Persistence for SQLite database
-persistence:
-  enabled: true
-  storageClass: ""
-  accessMode: ReadWriteOnce
-  size: 1Gi
-  existingClaim: ""
+revisionHistoryLimit: 3
 
-# Resource limits
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+# Gives the bot up to 5 minutes to log in and finish database migrations.
+startupProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 10
+  failureThreshold: 30
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: http
+  periodSeconds: 30
+  timeoutSeconds: 5
+  failureThreshold: 3
+readinessProbe:
+  httpGet:
+    path: /readyz
+    port: http
+  periodSeconds: 15
+  timeoutSeconds: 5
+  failureThreshold: 3
+
 resources:
-  limits:
-    memory: 512Mi
   requests:
     cpu: 100m
     memory: 256Mi
+  limits:
+    memory: 512Mi
 
-# Pod configuration
+# /app/config holds the SQLite database and the Telegram session. Without persistence they are lost on restart.
+persistence:
+  enabled: true
+  # Use this PVC instead of creating one.
+  existingClaim: ""
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 1Gi
+
+# Service for /metrics. Off by default: the bot needs no inbound traffic.
+service:
+  enabled: false
+  type: ClusterIP
+  port: 8848
+
+# Prometheus Operator ServiceMonitor. Turns the Service on as well.
+serviceMonitor:
+  enabled: false
+  interval: 60s
+  labels: {}
+
+networkPolicy:
+  enabled: true
+  # Egress to the internet is allowed, private ranges (RFC 1918, 100.64.0.0/10, link-local) are not.
+  # List private CIDRs the bot may reach, e.g. your database or a local RSSHub.
+  allowedCIDRs: []
+  # Raw egress rules, e.g. to reach an in-cluster database by namespace/pod selector.
+  extraEgress: []
+  # Who may scrape /metrics when the Service is on. Empty: any source.
+  metricsFrom: []
+
 nodeSelector: {}
 tolerations: []
 affinity: {}
-
-# Health check configuration
-healthCheck:
-  enabled: true
-  initialDelaySeconds: 60
-  periodSeconds: 30
-  timeoutSeconds: 10
-  failureThreshold: 3

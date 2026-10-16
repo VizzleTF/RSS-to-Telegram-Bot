@@ -1,68 +1,92 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "rss-to-telegram-bot.fullname" . }}
+  name: {{ include "rsstt.fullname" . }}
   labels:
-    {{- include "rss-to-telegram-bot.labels" . | nindent 4 }}
+    {{- include "rsstt.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  # Two instances would share one Telegram session and send every post twice.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
   selector:
     matchLabels:
-      {{- include "rss-to-telegram-bot.selectorLabels" . | nindent 6 }}
+      {{- include "rsstt.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "rss-to-telegram-bot.selectorLabels" . | nindent 8 }}
+        {{- include "rsstt.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
-        - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        - name: bot
+          image: {{ include "rsstt.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+              protocol: TCP
           env:
             - name: PORT
-              value: "{{ .Values.port }}"
+              value: {{ .Values.port | quote }}
+            {{- range $key, $value := .Values.env }}
+            - name: {{ $key }}
+              value: {{ include "rsstt.str" $value | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           envFrom:
             - secretRef:
-                name: {{ include "rss-to-telegram-bot.fullname" . }}
-            {{- if or .Values.advancedConfig.databaseUrl .Values.advancedConfig.apiId .Values.advancedConfig.tProxy .Values.advancedConfig.rProxy .Values.advancedConfig.multiuser .Values.advancedConfig.cronSecond .Values.advancedConfig.errorLoggingChat .Values.advancedConfig.debug }}
-            - configMapRef:
-                name: {{ include "rss-to-telegram-bot.fullname" . }}
+                name: {{ include "rsstt.secretName" . }}
+            {{- with .Values.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- if .Values.healthCheck.enabled }}
-          livenessProbe:
-            httpGet:
-              path: /
-              port: {{ .Values.port }}
-            initialDelaySeconds: {{ .Values.healthCheck.initialDelaySeconds }}
-            periodSeconds: {{ .Values.healthCheck.periodSeconds }}
-            timeoutSeconds: {{ .Values.healthCheck.timeoutSeconds }}
-            failureThreshold: {{ .Values.healthCheck.failureThreshold }}
-          readinessProbe:
-            httpGet:
-              path: /
-              port: {{ .Values.port }}
-            initialDelaySeconds: {{ .Values.healthCheck.initialDelaySeconds }}
-            periodSeconds: {{ .Values.healthCheck.periodSeconds }}
-            timeoutSeconds: {{ .Values.healthCheck.timeoutSeconds }}
-            failureThreshold: {{ .Values.healthCheck.failureThreshold }}
+          {{- with .Values.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.persistence.enabled }}
-          volumeMounts:
-            - name: data
-              mountPath: /app/config
+          {{- with .Values.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if .Values.persistence.enabled }}
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+            - name: tmp
+              mountPath: /tmp
       volumes:
-        - name: data
+        - name: config
+          {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ .Values.persistence.existingClaim | default (include "rss-to-telegram-bot.fullname" .) }}
-      {{- end }}
+            claimName: {{ .Values.persistence.existingClaim | default (include "rsstt.fullname" .) }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
