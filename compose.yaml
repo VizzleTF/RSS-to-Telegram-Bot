@@ -4,6 +4,8 @@ services:
   rsstt:
     image: ghcr.io/vizzletf/rss-to-telegram-bot-2:latest  # or :dev for the development branch
     restart: unless-stopped
+    # On stop the bot finishes pending sends (up to 5 s) and force-quits after 25 s; Docker's default is 10 s.
+    stop_grace_period: 30s
     env_file: .env
     volumes:
       # SQLite database and Telegram session. Create it first so it is owned by you: mkdir config

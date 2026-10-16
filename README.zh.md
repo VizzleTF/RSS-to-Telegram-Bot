@@ -1,3 +1,5 @@
+> 本文是上游 README 的译文，内容已过时。最新版本见 [README.md](README.md)（英文）。This is a translation of the upstream README; the current one is [README.md](README.md).
+
 <p align="center">
 <img src="docs/resources/RSStT_icon.svg" alt="RSS to Telegram Bot" width="100">
 </p>

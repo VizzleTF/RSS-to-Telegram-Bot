@@ -34,7 +34,7 @@ secret:
 
 # Plain env vars, see docs/advanced-settings.md. On the same key they win over the Secret.
 env:
-  # 0: only MANAGER can use the bot. 1: anyone can.
+  # 0: only MANAGER can use the bot. 1: anyone can. Initial value: the admin menu of the bot overrides it.
   MULTIUSER: "0"
   # LOG_FORMAT: json
   # ALLOW_PRIVATE_NETWORKS: "0"

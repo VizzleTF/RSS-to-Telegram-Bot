@@ -1,19 +1,66 @@
 # Changelog
 
-## Unreleased
+## v3.0.0 (2026-10-17): Button menu, personal bot, safer runtime
 
-### Highlights
+The first release of the fork maintained by [VizzleTF](https://github.com/VizzleTF/RSS-to-Telegram-Bot-2), based on v2.10.0 of [RSS to Telegram Bot by Rongronggg9](https://github.com/Rongronggg9/RSS-to-Telegram-Bot). Read [Upgrade to 3.0](deployment-guide.md#upgrade-to-30) before you update.
 
-- **Support Python 3.13**: Officially supports Python 3.13. The official Docker image is now based on Python 3.13 as well.
+### Breaking changes
 
-### Enhancements
+- **Back up `config/` first.** The Telegram session moves from Telethon schema 7 to 8, and the database gets migrations 5 to 7 (6 and 7 from earlier fork builds). Older versions cannot read them, so there is no rollback without the backup.
+- **Personal by default.** `MULTIUSER` defaults to `0`: only `MANAGER` can use the bot. Set `MULTIUSER=1` or tap 🛠 Admin → 🌍 Open to everyone. Guests of a formerly public bot keep getting posts but cannot manage them, and the log warns how many subscriptions they have.
+- **Feeds on private addresses are blocked.** Allow them with `NETWORK_ALLOWLIST` or `ALLOW_PRIVATE_NETWORKS=1`. This covers a local RSSHub, a self-hosted `IMG_RELAY_SERVER` or `IMAGES_WESERV_NL` and DNS servers that answer with fake IPs. See [Private networks](advanced-settings.md#private-networks).
+- **Subscriptions that required a topic but had none are paused** by migration 6. They received nothing before either. The "require topic" option is removed.
+- **Environment variables win over `.env` files.** The log names the keys it ignores in a `.env` file.
+- **New image `ghcr.io/vizzletf/rss-to-telegram-bot-2`.** It runs as uid 1000 with a read-only root file system, so old data needs `chown -R 1000:1000 config`. Running from source needs Python 3.14.
+- **One bot per config folder.** A second instance on the same folder exits with code 1.
+- **The bot sets its own profile.** On first start, and again whenever its profile or command lists change, it sets the About text, the description and the default admin rights, overwriting what you set in BotFather.
+- **`SIGTERM` exits with code 0**, it was 143.
+- **`compose.yaml` replaces `docker-compose.yml.sample`.** The Heroku and Railway files are removed.
 
-- **Minor enhancements**: Some internal functions have been refined to enhance compatibility with various feeds. Two new environment variables have been added (`HTTP_MAX_LINE_SIZE` and `HTTP_MAX_FIELD_SIZE`, see [Advanced Settings](advanced-settings.md) for more details).
-- **Minor refactor**: Some internal functions have been refactored to improve performance, readability and maintainability.
+### Added
 
-### Bug fixes
+- **Button menu.** `/start` opens a menu for everything. One link sent in DMs shows a feed preview and subscribes in one tap. `/sub <url>` and several links in one message still subscribe at once.
+- **Connect a channel or group with Telegram's chat picker.** Telegram makes the bot an admin with the rights it needs.
+- **Forum topics.** Post each subscription into a topic of a forum group (`/set_topic`, `/set_default_topic`). Pick or create a topic with buttons, move feeds between topics, or send `/menu` inside a topic and tap 📍 New feeds → here.
+- **Admin menu** (🛠 Admin): open the bot to everyone or make it personal, intervals, subscription limits, users, access requests, a feed test and the settings that live only in env.
+- **At-least-once delivery.** New posts wait in an outbox (migration 6) until they are sent, and are retried with backoff after a failure or a restart.
+- **Health checks and metrics.** `/healthz`, `/readyz` and Prometheus `/metrics` on `PORT`, see the [deployment guide](deployment-guide.md#health-checks-and-metrics).
+- **Rich messages** (experimental): `RICH_MESSAGES=1` sends long posts and posts with tables as one Telegram rich message instead of Telegraph.
+- **New settings:** `ALLOW_PRIVATE_NETWORKS`, `NETWORK_ALLOWLIST`, `HTTP_MAX_BODY_SIZE`, `HTTP_MAX_LINE_SIZE`, `HTTP_MAX_FIELD_SIZE`, `LOG_FORMAT` (`json` for one JSON object per line) and `RICH_MESSAGES`. `DATABASE_URL` also accepts `postgresql+asyncpg://` and `asyncpg://`. See [Advanced Settings](advanced-settings.md).
+- **Helm chart** at `oci://ghcr.io/vizzletf/charts/rss-to-telegram-bot`, and multi-arch images with an SBOM.
 
-- **Malformed `<`**: Fixed an issue where `<` in `<code>` or `<pre>` was rendered as `&LT`. This was an upstream issue, see also [wilsonzlin/minify-html#109](https://github.com/wilsonzlin/minify-html/issues/109).
+### Changed
+
+- **Python 3.14, Telethon 1.45 and Tortoise ORM 1.x.** The abandoned aiographfix is replaced with a small Telegraph client.
+- **`MULTIUSER` and `LAZY_MEDIA_VALIDATION` are initial values.** A value set in the admin menu is stored in the database and wins.
+- **`/set_option` refuses values out of range**, and `/set_sub_limit` caps the limit at 32767.
+- **`/set_default_topic` needs an explicit topic ID**, `0` resets it to General. In a forum, `/set_topic` and `/set_default_topic` refuse a topic that does not exist and keep the old one.
+- **The bot never leaves a chat on its own.** When it loses its rights or is removed, it pauses the chat's feeds and alerts you.
+- **A closed or deleted forum topic is no longer treated as a blocked chat.** The post goes to General if nothing was sent yet, and whoever connected the chat in the bot gets a notice.
+- **Text input uses replies instead of inline mode**, so `/setinline` in BotFather is no longer needed.
+- **The subscription card** is split into the main section and 🎨 Formatting.
+- **Bot commands are set only when they change.** A user sees the command list in the language of their Telegram app, if a user of the bot has chosen that language. Only managers get a list of their own. On the first start, the bot once drops the per-chat lists that `/lang` of older versions set.
+- **In groups, the menu accepts only presses of real buttons.** In personal mode, a command posted in a channel is ignored. `/menu` in a channel works with `MULTIUSER=1`.
+- **On stop, the bot sends pending posts for up to 5 s** and quits after 25 s at most.
+
+### Fixed
+
+- `socks4a://` proxies broke every request. `socks4a://` and `socks5h://` now resolve names on the proxy.
+- Telegram `BadRequest` errors during delivery are no longer swallowed silently.
+- Nested lists keep their line breaks.
+- With `display_via=1`, the author is hidden when the subscription title already has it.
+- Link text of non-HTTP links and unquoted attribute values were escaped twice.
+- `<` in `<code>` or `<pre>` was rendered as `&LT`. This was an upstream issue, see also [wilsonzlin/minify-html#109](https://github.com/wilsonzlin/minify-html/issues/109).
+- Entity merging, `Text.strip` and the author display logic; table rendering is thread-safe.
+- A failed media probe is no longer cached forever.
+
+### Security
+
+- **Feed fetches cannot reach private networks.** The check uses the IP of every connection, redirects and DNS rebinding included.
+- **Responses are capped by `HTTP_MAX_BODY_SIZE` after decompression**, which stops gzip and brotli bombs. Hostile HTML is limited in nesting depth, media count and iframe fetches per post.
+- **Secrets are masked in logs:** the bot token, Telegraph tokens and passwords in URLs.
+- **Files in `config/` are readable by the bot only** (umask 077).
+- **The container runs as a non-root user** with a read-only root file system and no capabilities. Release images and charts are signed with cosign.
 
 ## v2.10.0: Container health check, chat-specific #hashtags, and more
 

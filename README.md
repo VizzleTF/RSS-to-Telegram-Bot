@@ -76,18 +76,29 @@ All chart options are in [values.yaml](charts/rss-to-telegram-bot/values.yaml).
 
 ## Using the bot
 
-<!-- Phase 3: describe the menu and buttons here. -->
+Send `/start`. The bot opens a menu, and everything below is done with its buttons.
 
-Send `/start` to the bot, then `/help` to see all commands.
+- **Add a feed.** Send the bot a link to a feed or to a website. It shows a preview with the latest entries and asks where to post: your DMs, a connected channel or group, or a new one. One tap subscribes.
+- **Connect a channel or group.** Tap 📣 Channels & groups → ➕ Channel or ➕ Group (on the first start: 📣 Connect a channel or 👥 Connect a group) and choose the chat in Telegram's own chat picker. Telegram makes the bot an admin with the rights it needs, so you do not add it by hand.
+- **Post into forum topics.** After you subscribe in a group with topics, choose a topic for the feed or create a new one with buttons. Inside a topic, send `/menu` and tap 📍 New feeds → here or ➕ Add a feed here.
+- **Change a feed.** 📰 My feeds opens a card for each feed: pause, unsubscribe, topic, title, hashtags, interval, sound and 🎨 Formatting. 🧰 All feeds at once sets defaults, moves feeds into one topic, exports and imports OPML.
+- **Run the bot (manager only).** 🛠 Admin opens the bot to everyone or makes it personal again, and sets the default and minimal interval, subscription limits and who may use the bot. In personal mode, when someone else writes to the bot, you get a request with ✅ Allow and 🚫 Block.
+
+If the bot loses its rights in a chat or is removed, it pauses that chat's feeds and tells you. It never leaves a chat on its own.
+
+The old commands (`/sub`, `/set`, `/set_option` and the rest) still work. `/help` lists the main ones (`/set_option` only for the manager). `/set_title`, `/set_interval`, `/set_hashtags`, `/set_topic`, `/set_default_topic` and `/set_sub_limit` work too, but `/help` does not show them.
+
+You do not need to change anything in BotFather: inline mode (`/setinline`) is not used, and privacy mode can stay on. On first start, and again whenever its profile or command lists change, the bot sets its own description, About text and default admin rights, replacing what you set in BotFather.
 
 ## Documentation
 
 | Page | What is in it |
 |---|---|
-| [Deployment guide](docs/deployment-guide.md) | Updating, PostgreSQL, running from source |
+| [Deployment guide](docs/deployment-guide.md) | Updating, upgrading to 3.0, PostgreSQL, health checks and metrics, running from source |
 | [Advanced settings](docs/advanced-settings.md) | Every environment variable |
 | [Formatting settings](docs/formatting-settings.md) | How posts look: hashtags, titles, media |
 | [FAQ](docs/FAQ.md) | Common questions |
+| [Changelog](docs/CHANGELOG.md) | What changed in each version |
 
 ## Credits and license
 
