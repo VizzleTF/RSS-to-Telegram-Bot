@@ -241,3 +241,28 @@ class Option(Model, Base):
 
     class Meta:
         table = "option"
+
+
+class Outbox(Model, Base):
+    """
+    Outbox model.
+
+    Stores deliveries of new entries to subs until they are sent (at-least-once delivery).
+    A row is written together with the new entry hashes of its feed and deleted once the delivery is settled.
+    """
+
+    id = fields.IntField(primary_key=True)
+    sub: fields.ForeignKeyRelation["Sub"] = fields.ForeignKeyField(
+        "models.Sub",
+        related_name="outbox",
+        to_field="id",
+        on_delete=fields.CASCADE,
+    )
+    sub_id: int  # type hint stub
+    # zlib-compressed JSON of the entry fields needed to rebuild the post
+    entry = fields.BinaryField()
+    attempts = fields.SmallIntField(default=0)
+    next_try_at = fields.DatetimeField()
+
+    class Meta:
+        table = "outbox"

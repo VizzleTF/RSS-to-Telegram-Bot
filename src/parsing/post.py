@@ -18,10 +18,21 @@ from __future__ import annotations
 
 from typing import Optional
 
+from telethon.errors import FloodWaitError, ServerError, SlowModeWaitError, TimedOutError
+
 from .. import db
+from ..aio_helper import run_async
 from ..errors_collection import MediaSendFailErrors
+from . import rich
 from .message import MessageDispatcher
-from .post_formatter import PostFormatter
+from .post_formatter import (
+    AUTO,
+    DISABLE,
+    FORCE_MESSAGE,
+    ONLY_MEDIA_NO_CONTENT,
+    PostFormatter,
+)
+from .splitter import get_plain_text_length
 from .utils import Enclosure, logger, parse_entry
 
 
@@ -80,8 +91,14 @@ class Post:
             enclosures=self.enclosures,
         )
 
-    async def send_formatted_post_according_to_sub(self, sub: db.Sub):
-        if not isinstance(sub.feed, db.User):
+    async def send_formatted_post_according_to_sub(
+        self, sub: db.Sub, to_general: bool = False
+    ):
+        """
+        :param sub: the sub whose options are applied
+        :param to_general: ignore the forum topic of the sub (its topic is closed or deleted)
+        """
+        if not isinstance(sub.user, db.User):
             await sub.fetch_related("user")
         user: db.User = sub.user
         await self.send_formatted_post(
@@ -112,7 +129,7 @@ class Post:
             if sub.display_media != -100
             else user.display_media,
             silent=not (sub.notify if sub.notify != -100 else user.notify),
-            message_thread_id=sub.message_thread_id,
+            message_thread_id=None if to_general else sub.message_thread_id,
         )
 
     async def send_formatted_post(
@@ -151,6 +168,43 @@ class Post:
         :param silent: whether to send with notification sound
         :param message_thread_id: Forum topic ID for sending to a specific topic in a supergroup
         """
+        rich_failed = False
+        if rich.enabled() and send_mode == AUTO and display_media != ONLY_MEDIA_NO_CONTENT:
+            try:
+                rich_html = await self.get_rich_html(
+                    sub_title=sub_title,
+                    tags=tags,
+                    length_limit=length_limit,
+                    # the formatter caches need_link_preview with the post, so the legacy path below must get it right
+                    link_preview=link_preview,
+                    display_author=display_author,
+                    display_via=display_via,
+                    display_title=display_title,
+                    display_entry_tags=display_entry_tags,
+                    style=style,
+                    display_media=display_media,
+                )
+                if rich_html:
+                    await MessageDispatcher(
+                        user_id=user_id,
+                        html=rich_html,
+                        silent=silent,
+                        message_thread_id=message_thread_id,
+                        rich=True,
+                    ).send_messages()
+                    rich.report(True)
+                    return
+            except (OSError, TimedOutError, ServerError):
+                # The rich message may have reached the chat with its reply lost: sending the post again right now
+                # could duplicate it, a retry from the outbox later is the lesser evil. Not a failure of rich either.
+                raise
+            except Exception as e:
+                logger.warning(
+                    f"Failed to send post {self.link} to user {user_id} as a rich message, falling back: {e!r}"
+                )
+                # flood control is about the chat, not about the rich message
+                rich_failed = not isinstance(e, (FloodWaitError, SlowModeWaitError))
+
         for _ in range(3):
             try:
                 formatted_post_tuple = await self.post_formatter.get_formatted_post(
@@ -184,7 +238,10 @@ class Post:
                     message_thread_id=message_thread_id,
                 )
 
-                return await message_dispatcher.send_messages()
+                result = await message_dispatcher.send_messages()
+                if rich_failed:
+                    rich.report(False)  # the chat is fine, so it was the rich message that failed
+                return result
             except MediaSendFailErrors as e:
                 media = self.post_formatter.media
                 log_header = (
@@ -223,6 +280,62 @@ class Post:
                 raise SystemExit(
                     self.feed_link, self.feed_title, self.link, self.title
                 ) from e
+
+    async def get_rich_html(
+        self, length_limit: int = 0, display_media: int = 0, **options
+    ) -> Optional[str]:
+        """
+        The post as a rich message if the AUTO mode would send it via Telegraph or it has a table, None otherwise.
+
+        :param length_limit: as in send_formatted_post()
+        :param display_media: as in send_formatted_post()
+        :param options: the other formatting options of send_formatted_post(), except send_mode
+        """
+        formatted_post_tuple = await self.post_formatter.get_formatted_post(
+            send_mode=FORCE_MESSAGE,
+            length_limit=length_limit,
+            display_media=display_media,
+            **options,
+        )
+        if formatted_post_tuple is None:
+            return None
+        normal_post = formatted_post_tuple[0]
+        formatter = self.post_formatter
+        content = formatter.parsed_html
+        if not content or normal_post.count(content) != 1:
+            return None  # the content cannot be told from the header and footer
+        media_msg_count = (
+            await formatter.media.estimate_message_counts()
+            if display_media != DISABLE and formatter.media
+            else 0
+        )
+        # the rule of the AUTO mode of PostFormatter.get_formatted_post() for sending via Telegraph
+        to_telegraph = (
+            0 < length_limit <= formatter.plain_length
+            or get_plain_text_length(normal_post) > (1024 if media_msg_count else 4096)
+            or media_msg_count > 1
+        )
+        if not to_telegraph and "<table" not in formatter.html:
+            return None
+        header, _, footer = normal_post.partition(content)
+        html = formatter.html + "".join(
+            f"<p>{medium_html}</p>"
+            for medium_html in (
+                medium.get_multimedia_html()
+                for medium in formatter.enclosure_medium_l or ()
+            )
+            if medium_html
+        )
+        return await run_async(
+            rich.build_html,
+            header,
+            html,
+            footer,
+            self.feed_link,
+            display_media != DISABLE,
+            not to_telegraph,
+            prefer_pool="thread",
+        )
 
     async def test_format(self, user_id: int):
         sub = await db.Sub.filter(

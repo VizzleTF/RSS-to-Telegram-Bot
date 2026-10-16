@@ -79,3 +79,51 @@ def test_datetimes_roundtrip_aware_utc(run, database):
     # the comparison Monitor._do_monitor_a_feed makes
     assert now < a.next_check_time and not now < b.next_check_time
     assert list(due) == ['b', 'c']
+
+
+def test_outbox_migration(run, database):
+    async def check():
+        conn = Tortoise.get_connection('default')
+        _, columns = await conn.execute_query("PRAGMA table_info(outbox)")
+        user = await db.User.create(id=4242)
+        feed = await db.Feed.create(link='https://example.com/outbox.xml', title='o')
+        sub = await db.Sub.create(user=user, feed=feed)
+        await db.models.Outbox.create(sub=sub, entry=b'\x00payload', next_try_at=datetime.now(timezone.utc))
+        stored = await db.models.Outbox.get(sub_id=sub.id)
+        await db.Sub.filter(id=sub.id).delete()  # a queryset delete: only the DB-level FK cascade applies
+        left = await db.models.Outbox.filter(sub_id=sub.id).count()
+        await user.delete()
+        await feed.delete()
+        return {c['name'] for c in columns}, stored, left
+
+    columns, stored, left = in_fresh_task(run, check())
+    assert columns == {'id', 'sub_id', 'entry', 'attempts', 'next_try_at', 'created_at', 'updated_at'}
+    assert stored.entry == b'\x00payload' and stored.attempts == 0
+    assert stored.next_try_at.utcoffset() == timedelta(0)
+    assert left == 0
+
+
+def test_outbox_migration_deactivates_subs_waiting_for_a_topic(run, database):
+    # they got no posts before (the notifier skipped them), now the notifier ignores require_topic
+    import importlib.util
+    path = next((vars(db)['__MIGRATIONS_DIRS'][db.DB_TYPE] / 'models').glob('6_*_outbox.py'))
+    spec = importlib.util.spec_from_file_location('outbox_migration', path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    async def check():
+        conn = Tortoise.get_connection('default')
+        user = await db.User.create(id=4343)
+        cases = [(True, None), (True, 1), (True, 42), (False, None)]
+        subs = [
+            await db.Sub.create(user=user, feed=await db.Feed.create(link=f'https://example.com/topic{i}.xml', title='t'),
+                                require_topic=require_topic, message_thread_id=thread_id)
+            for i, (require_topic, thread_id) in enumerate(cases)
+        ]
+        await conn.execute_script(await migration.upgrade(conn))  # the table exists: only the data step acts
+        states = [(await db.Sub.get(id=sub.id)).state for sub in subs]
+        await user.delete()
+        await db.Feed.filter(link__startswith='https://example.com/topic').delete()
+        return states
+
+    assert in_fresh_task(run, check()) == [0, 0, 1, 1]

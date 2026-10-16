@@ -34,6 +34,11 @@ from .splitter import html_to_telegram_split
 logger = log.getLogger("RSStT.message")
 
 
+def thread_reply_to(message_thread_id: Optional[int]) -> Optional[int]:
+    """The forum topic to reply to. General (1), unset and invalid ids mean no reply_to at all."""
+    return message_thread_id if message_thread_id and message_thread_id > 1 else None
+
+
 class MessageDispatcher:
     user_sending_lock = defaultdict(asyncio.Lock)
 
@@ -45,6 +50,7 @@ class MessageDispatcher:
         link_preview: bool = False,
         silent: bool = False,
         message_thread_id: Optional[int] = None,
+        rich: bool = False,  # html is the rich HTML of a single rich message, media is ignored
     ):
         if not any((html, media)):
             raise ValueError("At least one of html or media must be specified")
@@ -54,11 +60,16 @@ class MessageDispatcher:
         self.media = media
         self.link_preview = link_preview
         self.silent = silent
-        self.message_thread_id = message_thread_id
+        self.message_thread_id = thread_reply_to(message_thread_id)
+        self.rich = rich
 
         self.messages: list[Message] = []
 
     async def generate_messages(self):
+        if self.rich:
+            self.messages.append(Message(self.user_id, silent=self.silent, rich_html=self.html))
+            return
+
         media_msg_count: int = 0
         invalid_media_html: Optional[str] = None
         media_and_types = None
@@ -129,7 +140,17 @@ class MessageDispatcher:
                     # For the first message, use message_thread_id to send to the topic
                     # Subsequent messages reply to the previous one (which keeps them in the same topic)
                     reply_to = sent_msgs[-1] if sent_msgs else self.message_thread_id
-                    msg = await message.send(reply_to=reply_to)
+                    try:
+                        msg = await message.send(
+                            reply_to=reply_to, top_msg_id=self.message_thread_id
+                        )
+                    except (FloodWaitError, SlowModeWaitError):
+                        if not sent_msgs:
+                            raise  # nothing is sent yet, the whole post can be retried later
+                        logger.error(
+                            f"Msg dropped due to too many flood control retries ({self.user_id})"
+                        )
+                        continue
                     if msg:
                         sent_msgs.extend(msg) if isinstance(
                             msg, list
@@ -144,6 +165,10 @@ class MessageDispatcher:
                     return_exceptions=True,
                 )
             raise e
+        except BaseException as e:  # a cancellation (timeout, shutdown) too
+            # The notifier must not resend a post (to General or later) if some parts of it are already sent.
+            e.sent_msgs = sent_msgs
+            raise
 
 
 class Message:
@@ -161,6 +186,7 @@ class Message:
         media_type: Optional[TypeMessage] = None,
         link_preview: bool = False,
         silent: bool = False,
+        rich_html: Optional[str] = None,
     ):
         self.user_id = user_id
         self.plain_text = plain_text
@@ -169,6 +195,7 @@ class Message:
         self.media_type = media_type
         self.link_preview = link_preview
         self.silent = silent
+        self.rich_html = rich_html
         self.tries = 0
 
         self.attributes = (
@@ -183,8 +210,14 @@ class Message:
 
     # noinspection PyProtectedMember
     async def send(
-        self, reply_to: Union[int, types.Message, None] = None
+        self,
+        reply_to: Union[int, types.Message, None] = None,
+        top_msg_id: Optional[int] = None,
     ) -> Optional[Union[types.Message, list[types.Message]]]:
+        """
+        :param reply_to: the topic id for the first message of a post, the previous message for the others
+        :param top_msg_id: the forum topic of the post (only used by albums, telethon cannot pass it otherwise)
+        """
         msg_lock, flood_lock = locks.user_msg_locks(self.user_id)
         while True:
             try:
@@ -194,6 +227,22 @@ class Message:
                 async with msg_lock:  # acquire a msg lock
                     # only acquire overall semaphore when sending
                     async with self.__overall_semaphore:
+                        if self.rich_html is not None:
+                            entity = await env.bot.get_input_entity(self.user_id)
+                            reply_to = get_message_id(reply_to)
+                            request = functions.messages.SendMessageRequest(
+                                entity,
+                                "",  # the content is in rich_message
+                                reply_to=None
+                                if reply_to is None
+                                else types.InputReplyToMessage(reply_to),
+                                silent=self.silent,
+                                # no link preview: Bot API sendRichMessage has no link_preview_options either
+                                rich_message=types.InputRichMessageHTML(self.rich_html),
+                            )
+                            return env.bot._get_response_message(
+                                request, await env.bot(request), entity
+                            )
                         if self.media_type == MEDIA_GROUP:
                             # Extracted from telethon.client.uploads.UploadMethods._send_album()
                             media = []
@@ -208,7 +257,13 @@ class Message:
                                 entity,
                                 reply_to=None
                                 if reply_to is None
-                                else types.InputReplyToMessage(reply_to),
+                                else types.InputReplyToMessage(
+                                    reply_to,
+                                    # required when replying to a message inside a topic, not to the topic itself
+                                    top_msg_id=top_msg_id
+                                    if top_msg_id != reply_to
+                                    else None,
+                                ),
                                 multi_media=media,
                                 silent=self.silent,
                             )
@@ -235,13 +290,7 @@ class Message:
                 # telethon internally catches these errors and retries for us
                 self.tries += 2
                 if self.tries >= self.max_tries:
-                    logger.error(
-                        f"Msg dropped due to too many flood control retries ({self.user_id})"
-                    )
-                    return None
-                await locks.user_flood_wait_background(
-                    self.user_id, seconds=e.seconds
-                )  # acquire a flood wait
+                    raise e  # MessageDispatcher drops this message or fails the whole post
                 await locks.user_flood_wait_background(
                     self.user_id, seconds=e.seconds
                 )  # acquire a flood wait

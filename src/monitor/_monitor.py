@@ -26,10 +26,12 @@ from email.utils import format_datetime
 from collections import defaultdict
 from itertools import islice, chain, repeat
 
+from tortoise.transactions import in_transaction
+
 from ._common import logger, TIMEOUT
 from ._notifier import Notifier
 from ._stat import MonitorStat
-from .. import db, env, web, locks
+from .. import db, env, web, locks, health, metrics
 from ..command import inner
 from ..helpers.bg import bg
 from ..helpers.singleton import Singleton
@@ -46,6 +48,9 @@ class TaskState(enum.IntFlag):
 
 FEED_OR_ID = Union[int, db.Feed]
 
+FEED_CHECKS: Final[str] = 'rsstt_feed_checks_total'
+metrics.counter(FEED_CHECKS, 'Feed checks by result')
+
 
 class Monitor(Singleton):
     def __init__(self):
@@ -56,6 +61,7 @@ class Monitor(Singleton):
         # In the meantime, the deferring logic is implemented using this map.
         self._subtask_defer_map: Final[defaultdict[int, TaskState]] = defaultdict(lambda: TaskState.EMPTY)
         self._lock_up_period: int = 0  # in seconds
+        self._stopped: bool = False
 
         # update _lock_up_period on demand
         db.effective_utils.EffectiveOptions.add_set_callback('minimal_interval', self._update_lock_up_period_cb)
@@ -207,14 +213,29 @@ class Monitor(Singleton):
         return False  # not deferred
 
     def submit_feeds(self, feeds: Iterable[FEED_OR_ID], description: str = ''):
+        if self._stopped:
+            return  # e.g. the rest of a periodic task, spread over a minute with call_later()
         self._do_monitor_task_bg_sync(feeds, description)
+
+    def stop(self):
+        """Check no more feeds (on shutdown), the checks already running are left alone."""
+        self._stopped = True
 
     def submit_feed(self, feed: FEED_OR_ID, description: str = ''):
         self.submit_feeds((feed,), description)
 
     async def run_periodic_task(self):
+        health.mark_tick()
         self._stat.print_summary()
         Notifier.on_periodic_task()
+        if not env.bot.is_connected():
+            # Fetching now would only fill the outbox with posts that cannot be sent, wait for the reconnection.
+            logger.warning('Telegram is disconnected, skipping this monitor tick')
+            return
+        try:
+            await Notifier.retry_outbox()
+        except Exception as e:
+            logger.error('Failed to retry the outbox', exc_info=e)
         feed_ids_set = db.effective_utils.EffectiveTasks.get_tasks()
         if not feed_ids_set:
             return
@@ -248,19 +269,29 @@ class Monitor(Singleton):
         :return: None
         """
         stat = self._stat
+
+        def result(name: str):
+            getattr(stat, name)()
+            metrics.inc(FEED_CHECKS, result=name)
+
         if feed.next_check_time and now < feed.next_check_time:
-            stat.skipped()
+            result('skipped')
             return  # skip this monitor task
+
+        if not env.bot.is_connected():
+            # Keep the old hashes, the new entries will be seen again once the bot is reconnected.
+            result('skipped')
+            return
 
         subs = await feed.subs.filter(state=1)
         if not subs:  # nobody has subbed it
             logger.warning(f'Feed {feed.id} ({feed.link}) has no active subscribers.')
             await inner.utils.update_interval(feed)
-            stat.skipped()
+            result('skipped')
             return
 
         if all(locks.user_flood_lock(sub.user_id).locked() for sub in subs):
-            stat.skipped()
+            result('skipped')
             return  # all subscribers are experiencing flood wait, skip this monitor task
 
         headers = {
@@ -275,10 +306,12 @@ class Monitor(Singleton):
         new_error_count = 0
         new_next_check_time: Optional[datetime] = None  # clear next_check_time by default
         feed_updated_fields: set[str] = set()
+        updated_entries: list = []
+        outbox: dict = {}
         try:
             if wf.status == 304:  # cached
                 logger.debug(f'Fetched (not updated, cached): {feed.link}')
-                stat.cached()
+                result('cached')
                 return
 
             if rss_d is None:  # error occurred
@@ -288,7 +321,7 @@ class Monitor(Singleton):
                         f'Deactivated due to too many ({new_error_count}) errors (current: {wf.error}): {feed.link}'
                     )
                     await Notifier(feed=feed, subs=subs, reason=wf.error).notify_all()
-                    stat.failed()
+                    result('failed')
                     return
                 if new_error_count >= 10:  # too much error, defer next check
                     interval = feed.interval or db.EffectiveOptions.default_interval
@@ -301,7 +334,7 @@ class Monitor(Singleton):
                     else logging.DEBUG,
                     f'Fetch failed ({new_error_count}th retry, {wf.error}): {feed.link}',
                 )
-                stat.failed()
+                result('failed')
                 return
 
             wr = wf.web_response
@@ -317,7 +350,7 @@ class Monitor(Singleton):
 
             if not rss_d.entries:  # empty
                 logger.debug(f'Fetched (not updated, empty): {feed.link}')
-                stat.empty()
+                result('empty')
                 return
 
             title = rss_d.feed.title
@@ -329,10 +362,11 @@ class Monitor(Singleton):
 
             new_hashes, updated_entries = inner.utils.calculate_update(feed.entry_hashes, rss_d.entries)
             updated_entries = list(updated_entries)
+            updated_entries.reverse()  # send the earliest entry first
 
             if not updated_entries:  # not updated
                 logger.debug(f'Fetched (not updated): {feed.link}')
-                stat.not_updated()
+                result('not_updated')
                 return
 
             logger.debug(f'Updated: {feed.link}')
@@ -348,17 +382,31 @@ class Monitor(Singleton):
                 feed.next_check_time = new_next_check_time
                 feed_updated_fields.add('next_check_time')
 
-            if new_error_count == 0 and wf.url != feed.link:
-                new_url_feed = await inner.sub.migrate_to_new_url(feed, wf.url)
-                if isinstance(new_url_feed, db.Feed):
-                    feed = new_url_feed
-                    # Update has been done during the migration, skip it.
-                    feed_updated_fields.clear()
-
-            if feed_updated_fields:
+            # Saved before the URL migration, which copies (or saves) the in-memory feed, hashes included.
+            if updated_entries:
+                # At-least-once: the new hashes are committed only together with the outbox rows of their entries.
+                try:
+                    async with in_transaction():
+                        outbox = await Notifier.enqueue(subs, updated_entries)
+                        await feed.save(update_fields=feed_updated_fields)
+                except BaseException:
+                    Notifier.release(outbox.values())  # rolled back, the rows are gone (SQLite reuses their ids)
+                    raise
+            elif feed_updated_fields:
                 await feed.save(update_fields=feed_updated_fields)
 
-        updated_entries.reverse()  # send the earliest entry first
-        await Notifier(feed=feed, subs=subs, entries=updated_entries).notify_all()
-        stat.updated()
+            if new_error_count == 0 and wf.url != feed.link:
+                try:
+                    new_url_feed = await inner.sub.migrate_to_new_url(feed, wf.url)
+                except Exception as e:  # the posts are queued already: send them anyway, migrate next time
+                    logger.error(f'Failed to migrate {feed.link} to {wf.url}', exc_info=e)
+                except BaseException:
+                    Notifier.release(outbox.values())  # never handed over to a notifier, let the retry task have them
+                    raise
+                else:
+                    if isinstance(new_url_feed, db.Feed):
+                        feed = new_url_feed
+
+        await Notifier(feed=feed, subs=subs, entries=updated_entries, outbox=outbox).notify_all()
+        result('updated')
         return
