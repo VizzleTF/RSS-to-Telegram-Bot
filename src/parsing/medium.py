@@ -22,6 +22,7 @@ from collections.abc import Callable, Awaitable
 
 import asyncio
 import re
+from html import escape
 from io import BytesIO
 from collections import defaultdict
 from telethon.tl.functions.messages import UploadMediaRequest
@@ -86,6 +87,8 @@ TypeTelegramMedia = Union[TypeMessageMedia, TypeInputFile]
 
 IMAGE_MAX_SIZE: Final = 5242880
 MEDIA_MAX_SIZE: Final = 20971520
+# Media beyond this count are shown as links: each medium costs several requests to validate, 10 media per album.
+MAX_MEDIA_PER_POST: Final = 50
 
 
 # Note:
@@ -307,8 +310,8 @@ class Medium(AbstractMedium):
     def get_multimedia_html(self) -> str:
         url = self.original_urls[0]
         if isAbsoluteHttpLink(url):
-            return f'<a href="{url}">{self.type}</a>'
-        return f'{self.type} (<code>{url}</code>)'
+            return f'<a href="{escape(url)}">{self.type}</a>'
+        return f'{self.type} (<code>{escape(url)}</code>)'
 
     def get_link_html_node(self) -> Text:
         url = self.original_urls[0]
@@ -608,7 +611,7 @@ class Image(Medium):
         self.chosen_url = new_urls[0]
 
     def get_multimedia_html(self) -> str:
-        return f'<img src="{self.original_urls[0]}" />'
+        return f'<img src="{escape(self.original_urls[0])}" />'
 
     async def change_server(self) -> bool:
         if weserv_relayed := insert_image_relay_into_weserv_url(self.chosen_url):
@@ -643,7 +646,7 @@ class Video(Medium):
     inputMediaExternalType = InputMediaDocumentExternal
 
     def get_multimedia_html(self) -> str:
-        return f'<video src="{self.original_urls[0]}" />'
+        return f'<video src="{escape(self.original_urls[0])}" />'
 
 
 class Audio(Medium):
@@ -796,13 +799,21 @@ class UploadedImage(AbstractMedium):
 class Media:
     def __init__(self):
         self._media: list[AbstractMedium] = []
+        self._media_keys: set = set()
+        self._overflow_media: list[AbstractMedium] = []  # beyond MAX_MEDIA_PER_POST
         self.modify_lock = asyncio.Lock()
         self.allow_mixing_images_and_videos: bool = True
         self.consider_videos_as_gifs: bool = False
         self.allow_files_sent_as_album: bool = True
 
     def add(self, medium: AbstractMedium):
-        if medium in self._media:
+        # the same as `medium in self._media` (Medium.__eq__), but O(1) per medium
+        key = (type(medium), frozenset(medium.original_urls)) if isinstance(medium, Medium) else medium
+        if key in self._media_keys:
+            return
+        self._media_keys.add(key)
+        if len(self._media) >= MAX_MEDIA_PER_POST:
+            self._overflow_media.append(medium)
             return
         self._media.append(medium)
 
@@ -958,13 +969,18 @@ class Media:
 
         html_nodes = []
         invalid_html_node: Optional[HtmlTree] = None
-        for link in link_nodes:
-            if not link:
+        overflow_link_nodes = [medium.get_link_html_node() for medium in self._overflow_media]
+        for header, links in (('Invalid media:\n', link_nodes), ('More media:\n', overflow_link_nodes)):
+            links = [link for link in links if link]
+            if not links:
                 continue
-            html_nodes.extend((link, Br()))
-        if html_nodes:
+            if html_nodes:
+                html_nodes.append(Br(2))
+            html_nodes.append(Text(header))
+            for link in links:
+                html_nodes.extend((link, Br()))
             html_nodes.pop()
-            html_nodes.insert(0, Text('Invalid media:\n'))
+        if html_nodes:
             invalid_html_node = HtmlTree(html_nodes)
 
         return ret, invalid_html_node

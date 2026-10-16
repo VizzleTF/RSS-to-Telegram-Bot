@@ -19,12 +19,11 @@ from typing import Optional, Sequence, Union, Final, Iterable, Iterator
 
 import re
 import string
-from contextlib import suppress
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 from html import unescape
 from emoji import emojize
-from telethon.tl.types import TypeMessageEntity
+from telethon.tl.types import TypeMessageEntity, MessageEntityPre, MessageEntityBlockquote, MessageEntityCustomEmoji
 from functools import partial
 from urllib.parse import urljoin
 from itertools import chain, count, groupby, islice, zip_longest
@@ -359,14 +358,9 @@ def surrogate_len(s: str) -> int:
 
 
 def sort_entities(entities: Sequence[TypeMessageEntity]) -> list[TypeMessageEntity]:
-    entities = list(entities)
-    _entities = []
-    while entities:
-        e = entities.pop(0)
-        is_duplicated = any(compare_entity(e, _e) for _e in entities)
-        if not is_duplicated:
-            _entities.append(e)
-    return sorted(_entities, key=lambda entity: entity.offset)
+    # drop duplicates in O(n), keeping the last of them: equal entities serialize to equal bytes
+    unique = {bytes(entity): entity for entity in reversed(entities)}
+    return sorted(reversed(unique.values()), key=lambda entity: entity.offset)
 
 
 def is_position_within_entity(pos: int, entity: TypeMessageEntity) -> bool:
@@ -391,44 +385,37 @@ def copy_entities(entities: Sequence[TypeMessageEntity]) -> list[TypeMessageEnti
     return [copy_entity(entity) for entity in entities]
 
 
-def compare_entity(a: TypeMessageEntity, b: TypeMessageEntity, ignore_position: bool = False) -> bool:
-    if type(a) is type(b):
-        return False
+def _entity_kind(entity: TypeMessageEntity) -> bytes:
+    # equal for entities that differ only in position
+    entity = copy_entity(entity)
+    entity.offset = entity.length = 0
+    return bytes(entity)
 
-    a_dict = a.to_dict()
-    b_dict = b.to_dict()
-    if ignore_position:
-        for d in (a_dict, b_dict):
-            for key in ('offset', 'length'):
-                with suppress(KeyError):
-                    del d[key]
 
-    return a_dict == b_dict
+# Touching blocks stay apart: merging them would join two quotes or code blocks into one.
+ENTITIES_NOT_MERGED_WHEN_ADJACENT: Final = (MessageEntityPre, MessageEntityBlockquote, MessageEntityCustomEmoji)
 
 
 def merge_contiguous_entities(entities: Sequence[TypeMessageEntity]) -> list[TypeMessageEntity]:
+    """Merge overlapping or adjacent entities of the same kind, so that fewer entities count towards the limits."""
     if len(entities) < 2:
         return list(entities)
 
     merged_entities = []
-    entities = sort_entities(entities)
-    while entities:
-        entity = entities.pop(0)
-        start_pos = entity.offset
-        end_pos = entity.offset + entity.length
-        for contiguous_entity in (_entity
-                                  for _entity in entities
-                                  if (
-                                          (start_pos <= _entity.offset <= end_pos
-                                           or _entity.offset <= start_pos <= _entity.offset + _entity.length)
-                                          and compare_entity(entity, _entity, ignore_position=True)
-                                  )):
-            new_start_pos = min(start_pos, contiguous_entity.offset)
-            new_end_pos = max(end_pos, contiguous_entity.offset + contiguous_entity.length)
-            entity = copy_entity(entity)
-            entity.offset = new_start_pos
-            entity.length = new_end_pos - new_start_pos
+    last_of_kind: dict[bytes, TypeMessageEntity] = {}
+    for entity in sort_entities(entities):  # sorted by offset, so each kind is merged as a union of intervals
+        kind = _entity_kind(entity)
+        last = last_of_kind.get(kind)
+        if last is not None:
+            last_end = last.offset + last.length
+            if entity.offset < last_end or (
+                    entity.offset == last_end and not isinstance(entity, ENTITIES_NOT_MERGED_WHEN_ADJACENT)
+            ):
+                last.length = max(last_end, entity.offset + entity.length) - last.offset
+                continue
+        entity = copy_entity(entity)
         merged_entities.append(entity)
+        last_of_kind[kind] = entity
     return merged_entities
 
 

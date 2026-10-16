@@ -23,6 +23,7 @@ import matplotlib
 matplotlib.use('Agg')
 
 from math import ceil
+from threading import Lock
 from PIL import Image
 from io import BytesIO
 from bs4 import BeautifulSoup
@@ -56,9 +57,16 @@ filterwarnings('error', 'constrained_layout not applied', UserWarning)
 filterwarnings('ignore', "coroutine 'convert_table_to_png' was never awaited", RuntimeWarning)
 
 fig, ax = plt.subplots(figsize=(8, 8))
+# pyplot and the shared fig/ax are not thread-safe, and the thread pool runs this when MULTIPROCESSING is off
+_draw_lock = Lock()
 
 
 def _convert_table_to_png(table_html: str) -> Optional[bytes]:
+    with _draw_lock:
+        return _convert_table_to_png_unlocked(table_html)
+
+
+def _convert_table_to_png_unlocked(table_html: str) -> Optional[bytes]:
     soup = BeautifulSoup(table_html, 'lxml')
     table = soup.find('table')
     if not table:

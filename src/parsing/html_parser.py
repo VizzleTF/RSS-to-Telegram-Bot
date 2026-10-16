@@ -17,6 +17,7 @@
 from __future__ import annotations
 from collections.abc import Iterator, Iterable, Awaitable
 from typing import Union, Optional
+from typing_extensions import Final
 
 import re
 import asyncio
@@ -46,13 +47,19 @@ srcsetParser = re.compile(r'(?:^|,\s*)'
                           r'\s*'
                           r'(?=,|$)').finditer  # e.g.: url,url 1x,url 2x,url 100w,url 200w
 
+# The tree walk below is recursive: elements nested deeper are flattened into plain text instead of RecursionError.
+MAX_NESTING_DEPTH: Final = 100
+# Each <iframe> title is a request (up to HTTP_TIMEOUT each, one after another): later ones use the hostname instead.
+MAX_IFRAME_TITLE_FETCH: Final = 5
+
 
 def effective_link(content: TypeTextContent, href: str, base: str = None) -> Union[TypeTextContent, Link, Text]:
     if href.startswith('javascript'):  # drop javascript links
         return content
     href = resolve_relative_link(base, href)
     if not isAbsoluteHttpLink(href):
-        return Text([Text(f'{content} ('), Code(href), Text(')')])
+        # keep `content` as a node: formatting it into a str would escape its HTML a second time
+        return Text([content if isinstance(content, Text) else Text(content), Text(' ('), Code(href), Text(')')])
     return Link(content, href)
 
 
@@ -69,6 +76,8 @@ class Parser:
         self.feed_link = feed_link
         self.parsed = False
         self._parse_item_count = 0
+        self._depth = 0
+        self._iframe_title_fetch_count = 0
 
     async def parse(self):
         self.soup = await run_async(BeautifulSoup, self.html, 'lxml', prefer_pool='thread')
@@ -81,6 +90,22 @@ class Parser:
         return stripNewline(stripLineEnd(self.html_tree.get_html().strip()))
 
     async def _parse_item(
+            self,
+            soup: Union[PageElement, BeautifulSoup, Tag, NavigableString, Iterable[PageElement]],
+            in_list: bool = False
+    ) -> Optional[Text]:
+        if not isinstance(soup, Tag):
+            return await self._parse_node(soup, in_list)
+        if self._depth >= MAX_NESTING_DEPTH:
+            text = soup.get_text()
+            return Text(emojify(text)) if text else None
+        self._depth += 1
+        try:
+            return await self._parse_node(soup, in_list)
+        finally:
+            self._depth -= 1
+
+    async def _parse_node(
             self,
             soup: Union[PageElement, BeautifulSoup, Tag, NavigableString, Iterable[PageElement]],
             in_list: bool = False
@@ -298,7 +323,11 @@ class Parser:
             if not src:
                 return None
             src = resolve_relative_link(self.feed_link, src)
-            title = urlparse(src).hostname if env.TRAFFIC_SAVING else await web.get_page_title(src)
+            if env.TRAFFIC_SAVING or self._iframe_title_fetch_count >= MAX_IFRAME_TITLE_FETCH:
+                title = urlparse(src).hostname
+            else:
+                self._iframe_title_fetch_count += 1
+                title = await web.get_page_title(src)
             return Text([Br(2), effective_link(f'iframe ({title})', src), Br(2)])
 
         if (ordered := tag == 'ol') or tag in ('ul', 'menu', 'dir'):
@@ -362,5 +391,13 @@ async def parse(html: str, feed_link: Optional[str] = None):
     :param feed_link: feed link (use for resolve relative urls)
     """
     parser = Parser(html=html, feed_link=feed_link)
-    await parser.parse()
-    return Parsed(html_tree=parser.html_tree, media=parser.media, html=parser.get_parsed_html(), parser=parser)
+    try:
+        await parser.parse()
+        parsed_html = parser.get_parsed_html()
+    except RecursionError:
+        # Some structures (e.g. lists nested dozens of levels deep) grow the node tree faster than the HTML nests,
+        # so they can still be too deep under MAX_NESTING_DEPTH: fall back to the plain text of the post.
+        parser.html_tree = HtmlTree(Text(emojify(parser.soup.get_text())))
+        parser.parsed = True
+        parsed_html = parser.get_parsed_html()
+    return Parsed(html_tree=parser.html_tree, media=parser.media, html=parsed_html, parser=parser)

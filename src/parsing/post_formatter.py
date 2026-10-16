@@ -232,7 +232,7 @@ class PostFormatter:
                         display_author == AUTO
                         and (
                                 not (self.author and sub_title and self.author in sub_title)
-                                or via_type not in (FEED_TITLE_VIA_NO_LINK and FEED_TITLE_VIA_W_LINK)
+                                or via_type not in (FEED_TITLE_VIA_NO_LINK, FEED_TITLE_VIA_W_LINK)
                         )
                 )
         )
@@ -611,7 +611,7 @@ class PostFormatter:
         except OverflowError:
             logger.debug(f'Generate Telegraph post error (retried for too many times): {self.link}')
         except Exception as e:
-            logger.debug('Generate Telegraph post error: {self.link}', exc_info=e)
+            logger.debug(f'Generate Telegraph post error: {self.link}', exc_info=e)
 
         self.telegraph_link = False
         return self.telegraph_link

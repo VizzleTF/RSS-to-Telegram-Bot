@@ -17,6 +17,8 @@
 from __future__ import annotations
 from typing import Optional, Union
 
+from html import escape
+
 __all__ = ["HtmlTree", "Text", "Link", "Bold", "Italic", "Underline", "Strike", "Blockquote", "Code", "Pre", "Br", "Hr",
            "ListItem", "OrderedList", "UnorderedList", "TypeTextContent"]
 
@@ -48,23 +50,24 @@ class Text:
         return type(self)(self.content.copy(), self.param, copy=True) if self.is_nested() else self
 
     def strip(self, deeper: bool = False, strip_l: Optional[bool] = True, strip_r: Optional[bool] = True):
+        """Remove leading/trailing <br>s. Whitespace in str content is kept: it matters in <pre>, <br> and <hr>."""
         if not self.is_nested():  # str
-            if strip_l:
-                self.content.lstrip()
-            if strip_r:
-                self.content.rstrip()
             return
         if not self.is_listed():  # nested
             if deeper:
-                self.content.strip()
+                self.content.strip(deeper=deeper, strip_l=strip_l, strip_r=strip_r)
             return
         # listed
         while strip_l and self.content and type(self.content[0]) is Br:
             self.content.pop(0)
         while strip_r and self.content and type(self.content[-1]) is Br:
             self.content.pop()
-        if deeper:
-            any(map(lambda text: text.strip(deeper=deeper, strip_l=strip_l, strip_r=strip_r), self.content))
+        # only the outer edges: stripping every child would drop the line breaks of nested list items
+        if deeper and self.content:
+            if strip_l:
+                self.content[0].strip(deeper=deeper, strip_r=False)
+            if strip_r:
+                self.content[-1].strip(deeper=deeper, strip_l=False)
 
     def lstrip(self, deeper: bool = False):
         self.strip(deeper=deeper, strip_r=False)
@@ -90,63 +93,10 @@ class Text:
 
         if not plain:
             if self.attr and self.param:
-                return f'<{self.tag} {self.attr}="{self.param}">{result}</{self.tag}>'
+                return f'<{self.tag} {self.attr}="{escape(self.param)}">{result}</{self.tag}>'
             if self.tag:
                 return f'<{self.tag}>{result}</{self.tag}>'
         return result
-
-    def split_html(self, length_limit_head: int, head_count: int = -1, length_limit_tail: int = 4096) -> list:
-        split_list = []
-        if type(self.content) == list:
-            curr_length = 0
-            sub_text = None
-            split_count = 0
-            result = ''
-            length = 0
-            for sub_text in self.content:
-                curr_length = len(sub_text)
-                curr_length_limit = length_limit_head if head_count == -1 or split_count < head_count \
-                    else length_limit_tail
-                if length + curr_length >= curr_length_limit and result:
-                    stripped = result.strip()
-                    result = ''
-                    length = 0
-                    if stripped:
-                        split_count += 1
-                        curr_length_limit = length_limit_head if head_count == -1 or split_count < head_count \
-                            else length_limit_tail
-                        split_list.append(stripped)  # split
-                if curr_length >= curr_length_limit:
-                    for subSubText in sub_text.split_html(curr_length_limit):
-                        split_count += 1
-                        split_list.append(subSubText)  # split
-                    continue
-                length += curr_length
-                result += sub_text.get_html()
-
-            curr_length_limit = length_limit_head if head_count == -1 or split_count < head_count \
-                else length_limit_tail
-            if length < curr_length_limit and result:
-                stripped = result.strip()
-                if stripped:
-                    split_list.append(stripped)  # split
-            elif curr_length >= curr_length_limit and sub_text:
-                split_list.extend(sub_text.split_html(curr_length_limit))  # split
-
-            return split_list
-
-        if type(self.content) == str:
-            result = self.content
-            if len(result) >= length_limit_head:
-                split_list = [result[i:i + length_limit_head - 1]
-                              for i in range(0, len(result), length_limit_head - 1)]  # split
-        else:  # nested
-            split_list = self.content.split_html(length_limit_head)  # split
-
-        return [f'<{self.tag} {self.attr}={self.param}>{text}</{self.tag}>' if self.attr and self.param
-                else (f'<{self.tag}>{text}</{self.tag}>' if self.tag
-                      else text)
-                for text in split_list]
 
     def find_instances(self, _class, shallow: Optional[bool] = False) -> Optional[list]:
         result = []
