@@ -301,6 +301,11 @@ HTTP_CONCURRENCY: Final = int(os.environ.get('HTTP_CONCURRENCY') or 1024)
 HTTP_CONCURRENCY_PER_HOST: Final = int(os.environ.get('HTTP_CONCURRENCY_PER_HOST') or 16)
 HTTP_MAX_LINE_SIZE: Final = int(os.environ.get('HTTP_MAX_LINE_SIZE') or 16384)
 HTTP_MAX_FIELD_SIZE: Final = int(os.environ.get('HTTP_MAX_FIELD_SIZE') or 16384)
+HTTP_MAX_BODY_SIZE: Final = int(os.environ.get('HTTP_MAX_BODY_SIZE') or 32 * 1024 * 1024)
+
+# SSRF guard: refuse to connect to non-global addresses unless allowed
+ALLOW_PRIVATE_NETWORKS: Final = __bool_parser(os.environ.get('ALLOW_PRIVATE_NETWORKS'))
+NETWORK_ALLOWLIST: Final = __list_parser(os.environ.get('NETWORK_ALLOWLIST'))  # CIDRs allowed despite the guard
 
 # ----- img relay server config -----
 _img_relay_server = os.environ.get('IMG_RELAY_SERVER') or 'https://rsstt-img-relay.rongrong.workers.dev/'
@@ -363,6 +368,8 @@ LAZY_MEDIA_VALIDATION: Final = __bool_parser(os.environ.get('LAZY_MEDIA_VALIDATI
 NO_UVLOOP: Final = __bool_parser(os.environ.get('NO_UVLOOP'))
 MULTIPROCESSING: Final = __bool_parser(os.environ.get('MULTIPROCESSING'))
 EXECUTOR_NICENESS_INCREMENT: Final = int(os.environ.get('EXECUTOR_NICENESS_INCREMENT') or (2 * hasattr(os, 'nice')))
+RICH_MESSAGES: Final = __bool_parser(os.environ.get('RICH_MESSAGES'))  # experimental
+LOG_FORMAT: Final = (os.environ.get('LOG_FORMAT') or 'text').strip().lower()  # text | json
 DEBUG: Final = __bool_parser(os.environ.get('DEBUG'))
 __configure_logging(  # config twice to make .env file work
     level=colorlog.DEBUG if DEBUG else colorlog.INFO,
