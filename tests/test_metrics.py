@@ -21,6 +21,17 @@ async def test_render_counters_and_gauges():
     assert 't_by_state{state="a\\"b"} 3\n' in text
 
 
+async def test_render_keeps_precision():
+    metrics.gauge('t_big', 'Big values')
+    metrics.set_value('t_big', 1234567)
+    metrics.set_value('t_big', 1000003.7, kind='f')
+    metrics.set_value('t_big', float('nan'), kind='nan')
+    text = await metrics.render()
+    assert 't_big 1234567\n' in text
+    assert 't_big{kind="f"} 1000003.7\n' in text
+    assert 't_big{kind="nan"} NaN\n' in text
+
+
 def test_type_conflict():
     metrics.counter('t_conflict', 'x')
     with pytest.raises(ValueError):

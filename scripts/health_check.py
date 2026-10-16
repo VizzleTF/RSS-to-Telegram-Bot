@@ -36,17 +36,17 @@ async def check_health():
             raise_for_status=False
     ) as session:
         try:
-            async with session.get(f'http://127.0.0.1:{port}', allow_redirects=False) as response:
+            async with session.get(f'http://127.0.0.1:{port}/healthz', allow_redirects=False) as response:
                 status = response.status
-        except aiohttp.ClientError as e:
-            print(f'Health check failed: Connection error: {e}')
+                body = await response.text()
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            print(f'Health check failed: Connection error: {e!r}')
             sys.exit(1)
-        if status < 400:
-            # RSStT only returns 302 currently, but it should be OK to loosen the requirement in health check.
-            print(f'Health check passed with status {status}')
+        if status == 200:
+            print(f'Health check passed: {body}')
             sys.exit(0)
         else:
-            print(f'Health check failed with status {status}')
+            print(f'Health check failed with status {status}: {body}')
             sys.exit(1)
 
 

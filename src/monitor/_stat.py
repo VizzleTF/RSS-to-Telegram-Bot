@@ -50,17 +50,28 @@ StatCounterT_co = TypeVar('StatCounterT_co', bound=StatCounter, covariant=True)
 
 class Stat(ABC, Generic[StatCounterT_co]):
     _do_gc_after_summarizing_tier2: ClassVar[bool] = False
+    instances: ClassVar[list[Stat]] = []  # read by /metrics
 
     def __init__(self, _bound_counter_cls: type[StatCounterT_co] = StatCounter):
         self._bound_counter_cls = _bound_counter_cls
 
         self._counter_tier1: StatCounterT_co = self._bound_counter_cls()  # periodical summary
         self._counter_tier2: StatCounterT_co = self._bound_counter_cls()  # unconditional summary
+        self._counter_total: StatCounterT_co = self._bound_counter_cls()  # never cleared, for /metrics
         self._tier1_last_summary_time: Optional[float] = None
         self._tier2_last_summary_time: Optional[float] = self._tier1_last_summary_time
         self._tier1_summary_period: float = float(TIMEOUT)  # seconds
         # No need to set _tier2_summary_period since _counter_tier2 is unconditionally summarized in print_summary.
         self._in_progress_count: int = 0
+        Stat.instances.append(self)
+
+    @property
+    def in_progress_count(self) -> int:
+        return self._in_progress_count
+
+    def totals(self) -> Counter[str]:
+        """Cumulative counts since the start (Prometheus counters), unlike the periodically cleared summaries."""
+        return self._counter_total + self._counter_tier2
 
     def start(self):
         self._in_progress_count += 1
@@ -120,6 +131,7 @@ class Stat(ABC, Generic[StatCounterT_co]):
         tier2_time_diff = round(now - self._tier2_last_summary_time)
         self._summarize(self._counter_tier2, logging.DEBUG, tier2_time_diff)
         self._tier2_last_summary_time = now
+        self._counter_total += self._counter_tier2
         self._counter_tier1 += self._counter_tier2
         self._counter_tier2.clear()
         if self._do_gc_after_summarizing_tier2:

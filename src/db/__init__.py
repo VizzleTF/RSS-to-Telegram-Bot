@@ -90,7 +90,9 @@ async def init():
     try:
         DB_TYPE = DBType(env.DATABASE_URL.partition(':')[0])
     except ValueError:
-        logger.critical(f'INVALID DB SCHEME (EXPECTED: {", ".join(t.value for t in DBType)}): {env.DATABASE_URL}')
+        # only the scheme: the URL may hold a password
+        logger.critical(f'INVALID DB SCHEME (EXPECTED: {", ".join(t.value for t in DBType)}): '
+                        f'{env.DATABASE_URL.partition(":")[0]}')
         exit(1)
     aerich_command = aerich.Command(
         tortoise_config=config.TORTOISE_ORM,

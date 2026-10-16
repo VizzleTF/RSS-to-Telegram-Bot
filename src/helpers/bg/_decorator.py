@@ -51,6 +51,22 @@ class BgDecorator(Generic[P, R, BgHelperT_co]):
     async def close(self):
         await asyncio.gather(*(helper.close() for helper in self._helpers))
 
+    async def drain(self, timeout: float) -> bool:
+        """
+        Wait up to `timeout` seconds for the background tasks to finish, including the ones spawned meanwhile
+        (e.g., notifications submitted by a finishing monitor task). Nothing is cancelled here, see close().
+
+        :return: True if no background task is left running.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while tasks := {task for helper in self._helpers for task in helper._bg_tasks if not task.done()}:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            await asyncio.wait(tasks, timeout=remaining, return_when=asyncio.FIRST_COMPLETED)
+        return True
+
     @staticmethod
     def _create_wrappers(
             helper: BgHelperT_co,

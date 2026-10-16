@@ -66,6 +66,15 @@ def _escape(v: str) -> str:
     return v.replace('\\', r'\\').replace('\n', r'\n').replace('"', r'\"')
 
 
+def _format(value: float) -> str:
+    value = float(value)
+    if value != value:
+        return 'NaN'
+    if value in (float('inf'), float('-inf')):
+        return '+Inf' if value > 0 else '-Inf'
+    return str(int(value)) if value.is_integer() else repr(value)  # exact, unlike :g
+
+
 async def render() -> str:
     for name, collect in _collectors.items():
         value = collect()
@@ -78,5 +87,5 @@ async def render() -> str:
         lines.append(f'# TYPE {name} {type_}')
         for key, value in _values[name].items():
             label_str = ','.join(f'{k}="{_escape(v)}"' for k, v in key)
-            lines.append(f'{name}{{{label_str}}} {value:g}' if label_str else f'{name} {value:g}')
+            lines.append(f'{name}{{{label_str}}} {_format(value)}' if label_str else f'{name} {_format(value)}')
     return '\n'.join(lines) + '\n'

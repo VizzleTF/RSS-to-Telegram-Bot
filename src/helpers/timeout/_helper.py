@@ -132,52 +132,62 @@ class BatchTimeout(AbstractAsyncContextManager, Generic[P, R]):
         on_timeout = self._on_timeout
         on_timeout_error = self._on_timeout_error
 
-        while task_params_map:
-            task = await done_queue.get()  # wait for the next task to be done
-            if task is None:
-                # Oops, the timeout has been reached.
-                # The handle should be done, just in case.
+        try:
+            while task_params_map:
+                task = await done_queue.get()  # wait for the next task to be done
+                if task is None:
+                    # Oops, the timeout has been reached.
+                    # The handle should be done, just in case.
+                    self._timeout_handle.cancel()
+                    # Indicate that the timeout has been reached so that _on_done() does nothing.
+                    self._timeout_handle = None
+                    break
+                args, kwargs = task_params_map.pop(task)  # pop the subtask and retrieve the feed
+                try:
+                    # The task is guaranteed to be done here since it is put into the queue by the done callback.
+                    # Thus, no need to check `if task.done()` here.
+                    on_success(task.result(), *args, **kwargs)
+                except asyncio.CancelledError as e:
+                    # Usually, this should not happen, but let's handle it for debugging purposes and prevent it from
+                    # breaking the whole context manager.
+                    on_canceled(e, *args, **kwargs)
+                except Exception as e:
+                    on_error(e, *args, **kwargs)
+                # Release references so that they can be garbage collected while waiting for the next task to be done.
+                del task, args, kwargs
+            else:
+                # All tasks are done before the timeout is reached.
                 self._timeout_handle.cancel()
-                # Indicate that the timeout has been reached so that _on_done() does nothing.
                 self._timeout_handle = None
-                break
-            args, kwargs = task_params_map.pop(task)  # pop the subtask and retrieve the feed
-            try:
-                # The task is guaranteed to be done here since it is put into the queue by the done callback.
-                # Thus, no need to check `if task.done()` here.
-                on_success(task.result(), *args, **kwargs)
-            except asyncio.CancelledError as e:
-                # Usually, this should not happen, but let's handle it for debugging purposes and prevent it from
-                # breaking the whole context manager.
-                on_canceled(e, *args, **kwargs)
-            except Exception as e:
-                on_error(e, *args, **kwargs)
-            # Release references so that they can be garbage collected while waiting for the next task to be done.
-            del task, args, kwargs
-        else:
-            # All tasks are done before the timeout is reached.
-            self._timeout_handle.cancel()
-            self._timeout_handle = None
-            return
+                return
 
-        # The below procedure should be fast, so we don't explicitly release any references.
+            # The below procedure should be fast, so we don't explicitly release any references.
 
-        for task in task_params_map:
-            # Cancel all remaining tasks together before awaiting any of them to ensure timely cancellation.
-            task.cancel()
-            # There could be several event loop iterations between `None` being put into the queue by the timeout_handle
-            # and being consumed above. It is a chance that some tasks are done during this period. In such a case,
-            # these tasks will not be canceled (cancelling a done task is a no-op), so...
+            for task in task_params_map:
+                # Cancel all remaining tasks together before awaiting any of them to ensure timely cancellation.
+                task.cancel()
+                # There could be several event loop iterations between `None` being put into the queue by the
+                # timeout_handle and being consumed above. It is a chance that some tasks are done during this period.
+                # In such a case, these tasks will not be canceled (cancelling a done task is a no-op), so...
 
-        for task, (args, kwargs) in task_params_map.items():
-            try:
-                # If the cancellation really occurs, several event loop iterations are needed to actually cancel
-                # the task, so we probably need to wait for the task to be canceled, preventing us from using
-                # `task.result()` directly.
-                on_success(await task, *args, **kwargs)
-                # ...it may succeed...
-            except asyncio.CancelledError as e:
-                on_timeout(e, *args, **kwargs)
-            except Exception as e:
-                # ...or fail.
-                on_timeout_error(e, *args, **kwargs)
+            for task, (args, kwargs) in task_params_map.items():
+                try:
+                    # If the cancellation really occurs, several event loop iterations are needed to actually cancel
+                    # the task, so we probably need to wait for the task to be canceled, preventing us from using
+                    # `task.result()` directly.
+                    on_success(await task, *args, **kwargs)
+                    # ...it may succeed...
+                except asyncio.CancelledError as e:
+                    if asyncio.current_task().cancelling():
+                        raise  # not the task but the batch itself is cancelled, see below
+                    on_timeout(e, *args, **kwargs)
+                except Exception as e:
+                    # ...or fail.
+                    on_timeout_error(e, *args, **kwargs)
+        except asyncio.CancelledError:
+            # The batch itself is cancelled (e.g., by bg.close() on shutdown): never let its tasks outlive it, or they
+            # would keep sending and writing while the connections are being closed.
+            for task in task_params_map:
+                task.cancel()
+            await asyncio.gather(*task_params_map, return_exceptions=True)
+            raise

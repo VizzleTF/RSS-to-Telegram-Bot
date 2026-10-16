@@ -29,20 +29,20 @@ aio_helper.init()
 log.init()
 
 import asyncio
+import hashlib
 import os
 import signal
 from functools import partial
-from itertools import chain
 from random import sample
-from time import sleep
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from telethon import TelegramClient, events
 from telethon.errors import ApiIdPublishedFloodError, RPCError
 from telethon.tl import types
+from telethon.tl.functions.bots import SetBotCommandsRequest
 
-from . import command, db, log
+from . import command, db, health, log
 from .helpers.bg import bg
 from .helpers.queue import queued
 from .i18n import ALL_LANGUAGES, get_commands_list, i18n
@@ -51,9 +51,17 @@ from .parsing import tgraph
 
 logger = log.getLogger("RSStT")
 
+# seconds for in-flight notifications on shutdown: with the closing below, it fits in the 10s that `docker stop` and
+# Compose wait by default before SIGKILL (the rest is cancelled, the outbox sends it after the restart)
+DRAIN_TIMEOUT = 5
+EXIT_TIMEOUT = 25  # force quit after that, below the chart's terminationGracePeriodSeconds (30)
+BOT_PROFILE_HASH_KEY = "_bot_profile_hash"  # Option key: digest of the last fully applied bot profile requests
+
 loop = env.loop
 bot: Optional[TelegramClient] = None
 pre_tasks = []
+exiting = False
+instance_lock = None  # keeps <config>/.lock open (and locked) for the life of the process
 
 monitor = Monitor()
 scheduler = AsyncIOScheduler(event_loop=loop)
@@ -73,6 +81,13 @@ def init():
     else:
         api_keys = {env.API_ID: env.API_HASH}
 
+    if env.PORT:
+        # health probes and metrics (also the redirect for Railway, Heroku, etc.),
+        # started before the login so that /healthz answers during a slow start
+        from . import redirect_server
+
+        loop.run_until_complete(redirect_server.run(port=env.PORT))
+
     # pre tasks
     pre_tasks.extend(
         (
@@ -82,12 +97,6 @@ def init():
             loop.create_task(queued.init(loop=loop)),
         )
     )
-
-    if env.PORT:
-        # enable redirect server for Railway, Heroku, etc
-        from . import redirect_server
-
-        pre_tasks.append(loop.create_task(redirect_server.run(port=env.PORT)))
 
     if env.TOKEN.lower() == "test":
         # no login, just for test
@@ -118,7 +127,7 @@ def init():
             logger.warning(
                 f"API_ID_PUBLISHED_FLOOD_ERROR occurred. Sleep for {sleep_for}s and retry."
             )
-            sleep(sleep_for)
+            loop.run_until_complete(asyncio.sleep(sleep_for))  # keep serving the probes
         except Exception as e:
             logger.critical("Unknown error occurred during login:", exc_info=e)
             break
@@ -429,21 +438,42 @@ async def pre():
     bot.add_event_handler(command.misc.cmd_start, command.utils.GroupMigratedAction())
 
 
+async def warn_unmanageable_subs():
+    if env.MULTIUSER:
+        return
+    try:
+        # MULTIUSER defaulted to 1 before: the guests of a formerly public bot keep getting posts but are refused
+        # every command now, /unsub included
+        count = (
+            await db.Sub.filter(state=1, user__state=0)
+            .exclude(user_id__in=env.MANAGER)
+            .count()
+        )
+    except Exception as e:
+        logger.warning("Failed to count the subs of guests: ", exc_info=e)
+        return
+    if count:
+        logger.warning(
+            f"{count} active subs belong to guests, who are not allowed to manage them since MULTIUSER is off: "
+            "set MULTIUSER=1 or turn the guests into users, or the posts keep coming to them"
+        )
+
+
 async def lazy():
+    await warn_unmanageable_subs()
+
     manager_lang_d: dict[int, str] = dict(
         await db.User.filter(id__in=env.MANAGER).values_list("id", "lang")
     )
 
-    cmd_coro_chain = chain(
-        (
-            command.utils.set_bot_commands(
-                scope=types.BotCommandScopeDefault(),
-                lang_code="",
-                commands=get_commands_list(),
-            ),
+    reqs = [
+        SetBotCommandsRequest(
+            scope=types.BotCommandScopeDefault(),
+            lang_code="",
+            commands=get_commands_list(),
         ),
-        (
-            command.utils.set_bot_commands(
+        *(
+            SetBotCommandsRequest(
                 scope=types.BotCommandScopeDefault(),
                 lang_code=i18n[lang]["iso_639_code"],
                 commands=get_commands_list(lang=lang),
@@ -451,36 +481,56 @@ async def lazy():
             for lang in ALL_LANGUAGES
             if len(i18n[lang]["iso_639_code"]) == 2
         ),
-        (
-            command.utils.set_bot_commands(
+        *(
+            SetBotCommandsRequest(
                 scope=types.BotCommandScopePeer(types.InputPeerUser(manager, 0)),
                 lang_code="",
                 commands=get_commands_list(lang=lang, manager=True),
             )
             for manager, lang in manager_lang_d.items()
         ),
-    )
+    ]
 
-    for coro in cmd_coro_chain:
+    # ~30 rate-limited requests take ~45s: send them only when the profile has changed since the last full run.
+    # TL serialization is deterministic, so the bytes of the requests are a stable digest of the whole profile.
+    digest = hashlib.sha256(b"".join(bytes(req) for req in reqs)).hexdigest()
+    if await db.Option.filter(key=BOT_PROFILE_HASH_KEY, value=digest).exists():
+        logger.debug("Bot commands are up to date, skipping")
+        return
+
+    failed = False
+    for req in reqs:
         try:
-            await asyncio.gather(asyncio.sleep(1.5), coro)  # sleep to avoid flood
+            await asyncio.gather(asyncio.sleep(1.5), env.bot(req))  # sleep to avoid flood
         except RPCError as e:
+            failed = True
             logger.warning("Set command error: ", exc_info=e)
+    if not failed:  # otherwise retry on the next start
+        await db.Option.update_or_create(defaults={"value": digest}, key=BOT_PROFILE_HASH_KEY)
 
 
 async def post():
+    # The order matters: no new jobs, in-flight notifications finish while Telegram is still connected,
+    # the rest is cancelled (their cleanup may still write to the DB), then the connections close.
     logger.info("Exiting gracefully...")
-    tasks = [
-        asyncio.shield(loop.create_task(db.close())),
-        loop.create_task(tgraph.close()),
-        loop.create_task(bg.close()),
-        loop.create_task(queued.close()),
-    ]
+    health.set_ready(False)
     if scheduler.running:
         scheduler.shutdown(wait=False)
+    monitor.stop()  # the feeds of the last tick are still being submitted
     if bot and bot.is_connected():
-        tasks.append(bot.disconnect())
-    res = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            if not await bg.drain(timeout=DRAIN_TIMEOUT):
+                logger.warning(f"Background tasks still running after {DRAIN_TIMEOUT}s, cancelling them")
+        except Exception as e:
+            logger.error("Error when waiting for background tasks: ", exc_info=e)
+    res = list(
+        await asyncio.gather(tgraph.close(), bg.close(), queued.close(), return_exceptions=True)
+    )
+    if bot and bot.is_connected():
+        res.extend(await asyncio.gather(bot.disconnect(), return_exceptions=True))
+    res.extend(
+        await asyncio.gather(asyncio.shield(loop.create_task(db.close())), return_exceptions=True)
+    )
     for e in (e for e in res if isinstance(e, BaseException)):
         logger.error("Error when exiting gracefully: ", exc_info=e)
     aio_helper.shutdown()
@@ -491,22 +541,39 @@ def force_quit(*_):
     os.kill(os.getpid(), signal.SIGKILL)
 
 
-def sig_handler(signum, *_, **__):
+def sig_handler(signum, *_):
+    # Runs as an event loop callback (loop.add_signal_handler), so SystemExit leaves run_until_complete()
+    # between two callbacks instead of in the middle of a random frame.
+    global exiting
     try:
-        logger.warning(f"Received signal {signal.Signals(signum).name}")
+        name = signal.Signals(signum).name
     except ValueError:
-        logger.warning(f"Received signal {signum}")
-    exit(128 + signum)
+        name = str(signum)
+    if exiting:
+        logger.warning(f"Received signal {name} while exiting, ignored")
+        return
+    exiting = True
+    health.set_ready(False)
+    logger.info(f"Received signal {name}, exiting...")
+    raise SystemExit(0)
 
 
 def main():
+    global instance_lock, exiting
+
     # bot.disconnected usually means the bot is logged out due to a network error or Telegram DC degradation,
     # so we should exit with a non-zero code to indicate an error.
     # This aims to avoid confusion when running the bot in a container or as a service.
     exit_code = 100
 
+    instance_lock = env.lock_config_folder()  # exits if another instance uses the config folder
+
     try:
-        signal.signal(signal.SIGTERM, sig_handler)  # graceful exit handler
+        for sig in (signal.SIGTERM, signal.SIGINT):  # graceful exit handlers
+            try:
+                loop.add_signal_handler(sig, sig_handler, sig)
+            except NotImplementedError:  # Windows
+                signal.signal(sig, sig_handler)
 
         init()
 
@@ -517,8 +584,8 @@ def main():
             f"SELF: {env.bot_peer.first_name} @{env.bot_peer.username} ({env.bot_peer.id})\n"  # bot has no last name
             f"MANAGER: {', '.join(map(str, env.MANAGER))}\n"
             f"ERROR_LOGGING_CHAT: {env.ERROR_LOGGING_CHAT}\n"
-            f"T_PROXY (for Telegram): {env.TELEGRAM_PROXY or 'not set'}\n"
-            f"R_PROXY (for RSS): {env.REQUESTS_PROXIES['all'] if env.REQUESTS_PROXIES else 'not set'}\n"
+            f"T_PROXY (for Telegram): {env.mask_secrets(env.TELEGRAM_PROXY or 'not set')}\n"
+            f"R_PROXY (for RSS): {env.mask_secrets(env.R_PROXY or 'not set')}\n"
             f"DATABASE: {env.DATABASE_URL.split('://', 1)[0]}\n"
             f"TELEGRAPH: {f'Enable ({tgraph.apis.count} accounts)' if tgraph.apis else 'Disable'}\n"
             f"UVLOOP: {'Enable' if env.uvloop_enabled else 'Disable'}\n"
@@ -536,26 +603,30 @@ def main():
         loop.create_task(lazy())
 
         scheduler.add_job(
-            func=monitor.run_periodic_task,
+            func=monitor.run_periodic_task,  # calls health.mark_tick() for /healthz
             trigger=CronTrigger(minute="*", second=env.CRON_SECOND, timezone="UTC"),
             max_instances=10,
             misfire_grace_time=10,
         )
         scheduler.start()
+        health.mark_tick()  # the first tick is up to a minute away, start the staleness clock now
+        health.set_ready(True)
 
         loop.run_until_complete(bot.disconnected)
     except (KeyboardInterrupt, SystemExit) as e:
-        logger.error(f"Received {type(e).__name__}, exiting...", exc_info=e)
         exit_code = e.code if isinstance(e, SystemExit) and e.code is not None else 0
+        if exit_code:
+            logger.error(f"Received {type(e).__name__}, exiting...", exc_info=e)
     except Exception as e:
         logger.critical("Uncaught error:", exc_info=e)
         exit_code = 99
     finally:
+        exiting = True
         try:
             if getattr(signal, "SIGALRM", None):
-                signal.alarm(15)
+                signal.alarm(EXIT_TIMEOUT + 3)
                 signal.signal(signal.SIGALRM, force_quit)  # double insurance
-            loop.call_later(10, force_quit)
+            loop.call_later(EXIT_TIMEOUT, force_quit)
         except Exception as e:
             logger.warning(
                 "Error when setting exit timeout (this is a bug, please report it):",

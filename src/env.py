@@ -15,23 +15,25 @@
 #  along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
-from typing import Optional, Union
+from typing import IO, Optional, Union
 from typing_extensions import Final
 
 import asyncio
 import yarl
 import os
 import sys
+import json
+import logging
 import colorlog
 import re
 import argparse
 from contextlib import suppress
+from datetime import datetime, timezone
 from telethon import TelegramClient
 from telethon.tl.types import User, InputPeerUser
 from python_socks import parse_proxy_url
-from dotenv import load_dotenv
+from dotenv import load_dotenv, dotenv_values
 from pathlib import Path
-from functools import partial
 
 from .version import __version__
 
@@ -107,12 +109,87 @@ def __compare_version(version1: str, version2: str) -> tuple[int, list[Union[int
 
 
 # ----- setup logging -----
-__configure_logging = partial(
-    colorlog.basicConfig,
-    format='%(log_color)s%(asctime)s:%(levelname)s:%(name)s - %(message)s',
-    datefmt='%Y-%m-%d-%H:%M:%S'
+__secrets: list[str] = []  # literal secret values, registered once their env vars are read
+__SECRET_PATTERNS: Final = (
+    (re.compile(r'([a-zA-Z][\w+.-]*://[^\s/?#@:]*:)[^\s/?#]+@'), r'\1***@'),  # scheme://user:password@
+    (re.compile(r'(\d+):[\w-]{35}(?![\w-])'), r'\1:***'),  # bot token
+    (re.compile(r'(?<![0-9a-f])[0-9a-f]{60}(?![0-9a-f])'), '***'),  # Telegraph access token
 )
-__configure_logging(level=colorlog.DEBUG if __bool_parser(os.environ.get('DEBUG')) else colorlog.INFO)
+
+
+def mask_secrets(text: str) -> str:
+    for secret in __secrets:
+        text = text.replace(secret, '***')
+    for pattern, repl in __SECRET_PATTERNS:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def __register_secrets(*values: Optional[str]):
+    # short values would mask common words all over the log, the URL and token patterns still cover them
+    __secrets.extend(value for value in values if value and len(value) >= 8)
+
+
+class SecretFilter(logging.Filter):
+    """Handler filter: masks secrets in the rendered message, the traceback and the stack of every record."""
+    _exc_formatter = logging.Formatter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:  # bad format args: let the handler report it instead of raising in the caller
+            return True
+        record.msg, record.args = mask_secrets(message), ()
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self._exc_formatter.formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = mask_secrets(record.exc_text)
+        if record.stack_info:
+            record.stack_info = mask_secrets(record.stack_info)
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """LOG_FORMAT=json: one JSON object per line."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            'ts': datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec='milliseconds'),
+            'level': record.levelname,
+            'logger': record.name,
+            'msg': record.getMessage(),
+        }
+        if record.exc_info or record.exc_text:
+            entry['exc'] = record.exc_text or self.formatException(record.exc_info)
+        if record.stack_info:
+            entry['stack'] = record.stack_info
+        return json.dumps(entry, ensure_ascii=False)
+
+
+def __log_handler(json_format: bool, stream: IO) -> logging.Handler:
+    handler = logging.StreamHandler(stream)
+    handler.setFormatter(
+        JsonFormatter()
+        if json_format else
+        colorlog.ColoredFormatter(  # `stream` turns colors off when it is not a TTY
+            '%(log_color)s%(asctime)s:%(levelname)s:%(name)s - %(message)s',
+            datefmt='%Y-%m-%d-%H:%M:%S',
+            stream=stream,
+        )
+    )
+    handler.addFilter(SecretFilter())
+    return handler
+
+
+def __configure_logging(debug: bool, json_format: bool, force: bool = False):
+    logging.basicConfig(level=logging.DEBUG if debug else logging.INFO,
+                        handlers=[__log_handler(json_format, sys.stderr)], force=force)
+
+
+__configure_logging(
+    debug=__bool_parser(os.environ.get('DEBUG')),
+    json_format=(os.environ.get('LOG_FORMAT') or '').strip().lower() == 'json',
+)
 logger = colorlog.getLogger('RSStT.env')
 
 # ----- determine the environment -----
@@ -140,18 +217,60 @@ elif is_self_run_as_a_whole_package:
 else:
     config_folder_path = os.path.join(user_home, '.rsstt')
 
-Path(config_folder_path).mkdir(parents=True, exist_ok=True)
+# Only the bot may read what it creates: bot.session is the login of the bot, the DB holds feed credentials.
+os.umask(0o077)
+try:
+    Path(config_folder_path).mkdir(parents=True, exist_ok=True)
+except OSError as e:
+    logger.critical(f'CANNOT CREATE THE CONFIG FOLDER "{config_folder_path}": {e}')
+    exit(1)
+# Without this check, an unwritable folder hangs the bot silently in the DB migrations.
+if not os.access(config_folder_path, os.W_OK | os.X_OK):
+    logger.critical(f'THE CONFIG FOLDER "{config_folder_path}" IS NOT WRITABLE! '
+                    'Check its owner and permissions (the Docker image runs as uid 1000).')
+    exit(1)
 logger.info(f'Config folder: {config_folder_path}')
+
+
+def lock_config_folder(folder: str = config_folder_path) -> Optional[IO]:
+    """
+    Take an exclusive lock on <folder>/.lock, held until the returned file is closed (or the process exits),
+    so that a second bot on the same config folder (same session and DB) refuses to start.
+    """
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        return None
+    lock_file = open(os.path.join(folder, '.lock'), 'a')
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lock_file.close()
+        logger.critical(f'ANOTHER INSTANCE OF THE BOT IS ALREADY RUNNING WITH THE CONFIG FOLDER "{folder}"! '
+                        'Stop it first: two instances would send every post twice and corrupt the session.')
+        exit(1)
+    except OSError as e:  # e.g. NFS without lock support: do not block the start
+        logger.warning(f'Cannot lock the config folder "{folder}", skipping the single-instance check: {e}')
+    return lock_file
+
 
 # ----- load .env -----
 dot_env_paths = (os.path.join(config_folder_path, '.env'),
                  os.path.join(os.path.abspath('.'), '.env'))
 if is_self_run_as_a_whole_package:
     dot_env_paths = (os.path.normpath(os.path.join(self_path, '..', '.env')),) + dot_env_paths
-for dot_env_path in dict.fromkeys(dot_env_paths):  # remove duplicates while keeping the order
+# The real environment always wins over .env files; among the files, the later one in dot_env_paths wins,
+# so load them in reverse order without overriding.
+__real_env = dict(os.environ)
+for dot_env_path in reversed(dict.fromkeys(dot_env_paths)):  # remove duplicates while keeping the order
     if os.path.isfile(dot_env_path):
-        load_dotenv(dot_env_path, override=True)
+        load_dotenv(dot_env_path, override=False)
         logger.info(f'Found .env file at "{dot_env_path}", loaded')
+        # .env files used to win over the environment: name what they no longer set (without the values)
+        if overridden := sorted(k for k, v in dotenv_values(dot_env_path).items()
+                                if v is not None and k in __real_env and __real_env[k] != v):
+            logger.warning(f'Ignored in "{dot_env_path}", the environment sets them already: {", ".join(overridden)}')
+del __real_env
 
 
 # ----- get version -----
@@ -251,6 +370,7 @@ del _manager
 MANAGER_PRIVILEGED: Final = __bool_parser(os.environ.get('MANAGER_PRIVILEGED'))
 
 TELEGRAPH_TOKEN: Final = __list_parser(os.environ.get('TELEGRAPH_TOKEN'))
+__register_secrets(TOKEN, API_HASH, *TELEGRAPH_TOKEN)
 
 # personal bot by default; the manager can open it for everyone from the admin menu
 MULTIUSER: Final = __bool_parser(os.environ.get('MULTIUSER'), default_value=False)
@@ -265,6 +385,7 @@ DEFAULT_PROXY: Final = os.environ.get('SOCKS_PROXY') or os.environ.get('socks_pr
 TELEGRAM_PROXY: Final = os.environ.get('T_PROXY') or DEFAULT_PROXY
 if TELEGRAM_PROXY:
     _parsed = parse_proxy_url(TELEGRAM_PROXY.replace('socks5h', 'socks5'))
+    __register_secrets(_parsed[4])  # password, in case the proxy dict gets logged
     TELEGRAM_PROXY_DICT: Final = {
         'proxy_type': _parsed[0],
         'addr': _parsed[1],
@@ -350,16 +471,23 @@ def __get_database_url() -> str:
             err = _err
         else:
             return str(
-                # Tortoise-ORM does not recognize 'postgresql' scheme
+                # Tortoise-ORM does not recognize 'postgresql' scheme (nor the SQLAlchemy-style ones)
                 y_url.with_scheme('postgres')
-                if y_url.scheme == 'postgresql'
+                if y_url.scheme in ('postgresql', 'postgresql+asyncpg', 'asyncpg')
                 else y_url
             )
     else:
-        logger.critical('INVALID DATABASE URL!', exc_info=err)
+        logger.critical(f'INVALID DATABASE URL! PLEASE CHECK YOUR SETTINGS: {err}')
+        exit(1)
 
 
 DATABASE_URL: Final = __get_database_url()
+_sqlite_path = os.path.join(config_folder_path, 'db.sqlite3')
+if DATABASE_URL == f'sqlite:{_sqlite_path}' and os.path.exists(_sqlite_path) and not os.access(_sqlite_path, os.W_OK):
+    logger.critical(f'THE DATABASE "{_sqlite_path}" IS NOT WRITABLE! '
+                    'Check its owner and permissions (the Docker image runs as uid 1000).')
+    exit(1)
+del _sqlite_path
 
 # ----- misc config -----
 TABLE_TO_IMAGE: Final = __bool_parser(os.environ.get('TABLE_TO_IMAGE'))
@@ -371,16 +499,17 @@ EXECUTOR_NICENESS_INCREMENT: Final = int(os.environ.get('EXECUTOR_NICENESS_INCRE
 RICH_MESSAGES: Final = __bool_parser(os.environ.get('RICH_MESSAGES'))  # experimental
 LOG_FORMAT: Final = (os.environ.get('LOG_FORMAT') or 'text').strip().lower()  # text | json
 DEBUG: Final = __bool_parser(os.environ.get('DEBUG'))
-__configure_logging(  # config twice to make .env file work
-    level=colorlog.DEBUG if DEBUG else colorlog.INFO,
-    force=True
-)
+__configure_logging(debug=DEBUG, json_format=LOG_FORMAT == 'json', force=True)  # config twice to make .env work
 if DEBUG:
     logger.debug('DEBUG mode enabled')
 
 # ----- environment config -----
 RAILWAY_STATIC_URL: Final = os.environ.get('RAILWAY_STATIC_URL')
-PORT: Final = int(os.environ.get('PORT', 0)) or (8080 if RAILWAY_STATIC_URL else None)
+try:
+    PORT: Final = int(os.environ.get('PORT') or 0) or (8080 if RAILWAY_STATIC_URL else None)
+except ValueError:
+    logger.critical(f'INVALID "PORT" ({os.environ.get("PORT")!r}), EXPECTED A NUMBER! PLEASE CHECK YOUR SETTINGS!')
+    exit(1)
 
 # !!!!! DEPRECATED WARNING !!!!!
 if os.environ.get('DELAY'):
