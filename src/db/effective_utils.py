@@ -25,7 +25,7 @@ from math import ceil
 from random import shuffle
 
 from . import models
-from .. import log
+from .. import env, log
 
 logger = log.getLogger('RSStT.db')
 
@@ -57,6 +57,9 @@ class __EffectiveOptions:
             "user_sub_limit": -1,
             "channel_or_group_sub_limit": -1,
             "sub_limit_reached_message": "",
+            # bools are stored as int: cast() does type(default)(value) and bool('0') is True
+            "multiuser": int(env.MULTIUSER),
+            "lazy_media_validation": int(env.LAZY_MEDIA_VALIDATION),
         }
         self.__callbacks: defaultdict[str, list[Callable[[str, Any], NoReturn]]] = defaultdict(list)
 
@@ -87,6 +90,14 @@ class __EffectiveOptions:
     @property
     def sub_limit_reached_message(self) -> str:
         return self.get("sub_limit_reached_message")
+
+    @property
+    def multiuser(self) -> int:
+        return self.get("multiuser")
+
+    @property
+    def lazy_media_validation(self) -> int:
+        return self.get("lazy_media_validation")
 
     def cast(self, key: str, value: Any, ignore_type_error: bool = False) -> Union[int, str, None]:
         if len(key) > 255:
@@ -130,6 +141,18 @@ class __EffectiveOptions:
         for callback in self.__callbacks[key]:
             callback(key, value)
 
+    async def reset(self, key: str) -> NoReturn:
+        """
+        Reset an Option to its default value (deletes it from the DB).
+
+        :param key: option key
+        """
+        value = self.__default_options[key]  # KeyError on an unknown key
+        await models.Option.filter(key=key).delete()
+        self.__options[key] = value
+        for callback in self.__callbacks.get(key, ()):
+            callback(key, value)
+
     async def cache(self) -> NoReturn:
         """
         Cache all options from the DB.
@@ -162,6 +185,10 @@ class __EffectiveOptions:
 
 
 EffectiveOptions = __EffectiveOptions()
+# code outside the db layer reads the env flags at run time: keep them in sync with the options set in the menu
+EffectiveOptions.add_set_callback('multiuser', lambda _k, v: setattr(env, 'MULTIUSER', bool(v)))
+EffectiveOptions.add_set_callback('lazy_media_validation',
+                                  lambda _k, v: setattr(env, 'LAZY_MEDIA_VALIDATION', bool(v)))
 
 
 class EffectiveTasks:

@@ -127,3 +127,40 @@ def test_outbox_migration_deactivates_subs_waiting_for_a_topic(run, database):
         return states
 
     assert in_fresh_task(run, check()) == [0, 0, 1, 1]
+
+
+def test_chat_registry_migration(run, database):
+    from tortoise.exceptions import IntegrityError
+
+    async def check():
+        conn = Tortoise.get_connection('default')
+        columns = {}
+        for table in ('chat_link', 'chat_topic'):
+            _, rows = await conn.execute_query(f'PRAGMA table_info({table})')
+            columns[table] = {c['name'] for c in rows}
+        _, indexes = await conn.execute_query('PRAGMA index_list(chat_link)')
+        indexed = set()
+        for index in indexes:
+            _, cols = await conn.execute_query(f"PRAGMA index_info(\"{index['name']}\")")
+            indexed.add(tuple(c['name'] for c in cols))
+        link = await db.models.ChatLink.create(user_id=1, chat_id=-1004444, title='c')
+        topic = await db.models.ChatTopic.create(chat_id=-1004444, topic_id=5, title='t')
+        duplicates = []
+        for model, kwargs in ((db.models.ChatLink, dict(user_id=1, chat_id=-1004444, title='c2')),
+                              (db.models.ChatTopic, dict(chat_id=-1004444, topic_id=5, title='t2'))):
+            try:
+                await model.create(**kwargs)
+            except IntegrityError:
+                duplicates.append(model.__name__)
+        defaults = link.kind, link.status, topic.state
+        await link.delete()
+        await topic.delete()
+        return columns, indexed, duplicates, defaults
+
+    columns, indexed, duplicates, defaults = in_fresh_task(run, check())
+    common = {'id', 'created_at', 'updated_at', 'chat_id', 'title'}
+    assert columns['chat_link'] == common | {'user_id', 'kind', 'status'}
+    assert columns['chat_topic'] == common | {'topic_id', 'state'}
+    assert {('chat_id',), ('user_id', 'chat_id')} <= indexed
+    assert duplicates == ['ChatLink', 'ChatTopic']
+    assert defaults == (0, 0, 0)

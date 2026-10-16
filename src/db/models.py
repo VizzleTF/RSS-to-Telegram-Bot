@@ -266,3 +266,42 @@ class Outbox(Model, Base):
 
     class Meta:
         table = "outbox"
+
+
+class ChatLink(Model, Base):
+    """
+    ChatLink model.
+
+    Who connected which chat: navigation only, never grants rights.
+    """
+
+    id = fields.IntField(primary_key=True)
+    # Telegram user (admin); no FK: User mixes users and chats
+    user_id = fields.BigIntField()
+    chat_id = fields.BigIntField(db_index=True)  # marked id, -100...
+    title = fields.CharField(max_length=255)
+    kind = fields.SmallIntField(default=0)  # 0=channel, 1=group, 2=forum
+    status = fields.SmallIntField(default=0)  # 0=ok, 1=no rights to post, 2=bot removed / no access
+
+    class Meta:
+        table = "chat_link"
+        unique_together = ("user_id", "chat_id")
+
+
+class ChatTopic(Model, Base):
+    """
+    ChatTopic model.
+
+    Forum topic cache: bots cannot call messages.getForumTopics.
+    """
+
+    id = fields.IntField(primary_key=True)
+    chat_id = fields.BigIntField()
+    # id of the MessageActionTopicCreate service message; General (1) is never stored
+    topic_id = fields.IntField()
+    title = fields.CharField(max_length=128)
+    state = fields.SmallIntField(default=0)  # 0=open, 1=closed, 2=deleted
+
+    class Meta:
+        table = "chat_topic"
+        unique_together = ("chat_id", "topic_id")
