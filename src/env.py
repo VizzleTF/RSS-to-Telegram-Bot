@@ -413,9 +413,9 @@ if not NO_UVLOOP:
     try:
         import uvloop
 
-        uvloop.install()
         uvloop_enabled = True
     except ImportError:  # not installed (e.g. Windows)
         uvloop = None
-loop = asyncio.new_event_loop()
+# uvloop.install() relies on the event loop policy API deprecated since Python 3.14
+loop = uvloop.new_event_loop() if uvloop_enabled else asyncio.new_event_loop()
 asyncio.set_event_loop(loop)

@@ -25,7 +25,7 @@ from typing import Any, Optional, Union
 
 from telethon import Button
 from telethon.tl import functions
-from telethon.tl.types import KeyboardButtonCallback
+from telethon.tl.types import KeyboardInlineButton
 
 try:
     from isal.isal_zlib import crc32
@@ -147,7 +147,7 @@ def arrange_grid(
 
 def get_lang_buttons(
     callback=str, current_lang: str = None, tail: str = ""
-) -> tuple[tuple[tuple[KeyboardButtonCallback, ...], ...], tuple[str, ...]]:
+) -> tuple[tuple[tuple[KeyboardInlineButton, ...], ...], tuple[str, ...]]:
     def push(n_: int):
         if len(carry) >= n_:
             lang_n_per_row[n_].extend(carry)
@@ -259,7 +259,7 @@ async def get_sub_choosing_buttons(
     tail: str = "",
     *args,
     **kwargs,
-) -> Optional[tuple[tuple[KeyboardButtonCallback, ...], ...]]:
+) -> Optional[tuple[tuple[KeyboardInlineButton, ...], ...]]:
     """
     :param user_id: user id
     :param page_number: page number (1-based)

@@ -20,13 +20,14 @@ from typing_extensions import Final
 from collections.abc import Awaitable
 
 import asyncio
-import aiographfix as aiograph
+import json
 import re
 import time
 from io import BytesIO
+from html.parser import HTMLParser
 from bs4 import BeautifulSoup
 from contextlib import suppress
-from aiohttp import ClientTimeout, ClientError
+from aiohttp import ClientTimeout, ClientError, FormData
 from aiohttp_retry import RetryClient
 from aiohttp_socks import ProxyConnector
 
@@ -86,27 +87,111 @@ async def close():
         apis = None
 
 
-class Telegraph(aiograph.Telegraph):
+TELEGRAPH_API_URL: Final[str] = 'https://api.telegra.ph/'
+TELEGRAPH_UPLOAD_URL: Final[str] = 'https://telegra.ph/upload'
+TELEGRAPH_VOID_TAGS: Final = {'br', 'hr', 'img'}
+
+
+class TelegraphError(Exception):
+    """Telegraph API returned `ok: false`; the message is the raw error, e.g. `FLOOD_WAIT_5`."""
+
+
+class _HtmlToNodes(HTMLParser):
+    """Convert HTML to Telegraph nodes (https://telegra.ph/api#Node)."""
+
+    def __init__(self):
+        super().__init__()
+        self.nodes: list = []
+        self._parents: list[list] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in TELEGRAPH_ALLOWED_TAGS:
+            raise ValueError(f'{tag} tag is not allowed')
+        node = {'tag': tag}
+        if attrs:
+            node['attrs'] = dict(attrs)
+        self.nodes.append(node)
+        if tag not in TELEGRAPH_VOID_TAGS:
+            self._parents.append(self.nodes)
+            self.nodes = node['children'] = []
+
+    def handle_endtag(self, tag):
+        if tag in TELEGRAPH_VOID_TAGS:
+            return
+        if not self._parents:
+            raise ValueError(f'"{tag}" tag closed but never opened')
+        self.nodes = self._parents.pop()
+        node = self.nodes[-1]
+        if node['tag'] != tag:
+            raise ValueError(f'"{tag}" tag closed instead of "{node["tag"]}"')
+        if not node['children']:
+            del node['children']
+
+    def handle_data(self, data):
+        if self.nodes and isinstance(self.nodes[-1], str):
+            self.nodes[-1] += data
+        else:
+            self.nodes.append(data)
+
+
+def html_to_nodes(html: str) -> list:
+    parser = _HtmlToNodes()
+    parser.feed(html)
+    parser.close()
+    if parser._parents:
+        raise ValueError(f'"{parser._parents[-1][-1]["tag"]}" tag is not closed')
+    return parser.nodes
+
+
+class Telegraph:
     def __init__(self, token=None):
+        self.token = token
         self.last_run = 0
         self._fc_lock = asyncio.Lock()  # lock: wait if exceed flood control
         self._request_lock = asyncio.Lock()  # lock: only one request can be sent at the same time
-        super().__init__(token)
+        proxy_connector = ProxyConnector(**env.TELEGRAPH_PROXY_DICT) if env.TELEGRAPH_PROXY_DICT else None
+        self.session = RetryClient(connector=proxy_connector, timeout=ClientTimeout(total=10))
 
-    async def replace_session(self):
+    async def close(self):
         await self.session.close()
-        proxy_connector = ProxyConnector(**env.TELEGRAPH_PROXY_DICT, loop=self.loop) \
-            if env.TELEGRAPH_PROXY_DICT else None
-        self.session = RetryClient(connector=proxy_connector, timeout=ClientTimeout(total=10),
-                                   loop=self.loop, json_serialize=self._json_serialize)
 
-    async def create_page(self, *args, **kwargs) -> aiograph.types.Page:
+    async def request(self, method: str, **params) -> dict:
+        if self.token:
+            params.setdefault('access_token', self.token)
+        params = {k: v for k, v in params.items() if v is not None}
+        async with self.session.post(TELEGRAPH_API_URL + method, data=params) as response:
+            json_data = await response.json()
+        if not json_data.get('ok'):
+            raise TelegraphError(json_data.get('error') or 'UNKNOWN_ERROR')
+        return json_data['result']
+
+    async def create_account(self, short_name: str, author_name: str = None, author_url: str = None) -> dict:
+        account = await self.request('createAccount', short_name=short_name, author_name=author_name,
+                                     author_url=author_url)
+        self.token = account['access_token']
+        return account
+
+    async def get_account_info(self) -> dict:
+        return await self.request('getAccountInfo')
+
+    async def upload(self, file) -> list[str]:
+        form = FormData(quote_fields=False)
+        form.add_field('file', file, filename='file')
+        async with self.session.post(TELEGRAPH_UPLOAD_URL, data=form) as response:
+            result = await response.json()
+        if isinstance(result, dict) and 'error' in result:
+            raise TelegraphError(result['error'])
+        return [item['src'] for item in result if 'src' in item]
+
+    async def create_page(self, title: str, content: str, author_name: str = None, author_url: str = None) -> dict:
+        nodes = json.dumps(html_to_nodes(content))
         async with self._fc_lock:  # if not blocked, continue; otherwise, wait
             pass
 
         async with self._request_lock:
             await asyncio.sleep(max(0.5 - (time.time() - self.last_run), 0))  # avoid exceeding flood control
-            page = await super().create_page(*args, **kwargs)
+            page = await self.request('createPage', title=title, content=nodes, author_name=author_name,
+                                      author_url=author_url)
             self.last_run = time.time()
             return page
 
@@ -138,7 +223,6 @@ class APIs:
         for token in self.tokens:
             token = token.strip()
             account = Telegraph(token)
-            await account.replace_session()
             try:
                 if len(token) != 60:  # must be an invalid token
                     logger.warning('Telegraph API token may be invalid, create one instead.')
@@ -146,7 +230,7 @@ class APIs:
                                                  author_url='https://github.com/Rongronggg9/RSS-to-Telegram-Bot')
                 await account.get_account_info()
                 self._accounts.append(account)
-            except aiograph.exceptions.TelegraphError as e:
+            except TelegraphError as e:
                 logger.warning(f'Telegraph API token may be invalid, create one instead: {e}')
                 try:
                     await account.create_account(short_name='RSStT', author_name='Generated by RSStT',
@@ -171,7 +255,7 @@ class APIs:
 
     def get_account(self) -> Telegraph:
         if not self._accounts:
-            raise aiograph.exceptions.TelegraphError('Telegraph token no set!')
+            raise TelegraphError('Telegraph token no set!')
 
         curr_id = self._curr_id if 0 <= self._curr_id < len(self._accounts) else 0
         self._curr_id = curr_id + 1 if 0 <= curr_id + 1 < len(self._accounts) else 0
@@ -226,7 +310,7 @@ class TelegraphIfy:
         self.retries = 0
 
         if not apis:
-            raise aiograph.exceptions.TelegraphError('Telegraph token no set!')
+            raise TelegraphError('Telegraph token no set!')
 
         self.html = emojify(html)
         self.title = title
@@ -255,7 +339,7 @@ class TelegraphIfy:
                 if tag.name == 'li':
                     disallowed_tags = tag.find_all(TELEGRAPH_DISALLOWED_TAGS_IN_LI, recursive=True)
                     for disallowed_tag in disallowed_tags:
-                        disallowed_tag.replaceWithChildren()
+                        disallowed_tag.unwrap()
 
                 # deal with inline quotes
                 if tag.name == 'q':
@@ -267,7 +351,7 @@ class TelegraphIfy:
                         tag['href'] = cite
                         del tag['cite']
                     else:
-                        tag.replaceWithChildren()
+                        tag.unwrap()
 
                 # deal with tags itself
                 if tag.name in TELEGRAPH_DEL_TAGS:
@@ -283,14 +367,14 @@ class TelegraphIfy:
                                     table_img = await convert_table_to_png(str(tag))
                                     if table_img:
                                         with BytesIO(table_img) as buffer:
-                                            url_l = await apis.get_account().upload(buffer, full=False)
+                                            url_l = await apis.get_account().upload(buffer)
                                         url = url_l[0] if url_l else None
                                         if url:
-                                            tag.replaceWith(soup.new_tag('img', src=url))
+                                            tag.replace_with(soup.new_tag('img', src=url))
                                             continue
                                 tag.decompose()
                                 continue
-                        tag.replaceWithChildren()
+                        tag.unwrap()
                     else:
                         tag.decompose()
                     continue
@@ -307,16 +391,16 @@ class TelegraphIfy:
                             else None
                         tag.insert_after(soup.new_tag('br'))
                 elif tag.name not in TELEGRAPH_ALLOWED_TAGS:
-                    tag.replaceWithChildren()  # remove disallowed tags
+                    tag.unwrap()  # remove disallowed tags
                     continue
 
                 # verify tags
                 if tag.name == 'a' and not tag.text:
-                    tag.replaceWithChildren()  # remove invalid links
+                    tag.unwrap()  # remove invalid links
                     continue
                 elif tag.name == 'img' and is_emoticon(tag):
                     alt = tag.get('alt')
-                    tag.replaceWith(alt) if alt else tag.decompose()  # drop emoticon
+                    tag.replace_with(alt) if alt else tag.decompose()  # drop emoticon
                     continue
 
                 # deal with attributes
@@ -327,11 +411,11 @@ class TelegraphIfy:
                     attr_name = TELEGRAPH_TAGS_ALLOW_ATTR[tag.name]
                     attr_content = tag.attrs.get(attr_name)
                     if not attr_content:
-                        tag.replaceWithChildren()
+                        tag.unwrap()
                         continue
                     attr_content = resolve_relative_link(self.feed_link, attr_content)
                     if not isAbsoluteHttpLink(attr_content):
-                        tag.replaceWithChildren()
+                        tag.unwrap()
                         continue
                     if not ALLOW_REFERER_RE.match(attr_content):
                         if tag.name == 'video':
@@ -380,8 +464,8 @@ class TelegraphIfy:
                 author_name=self.telegraph_author[:128],
                 author_url=self.telegraph_author_url[:512]
             )
-            return telegraph_page.url
-        except aiograph.exceptions.TelegraphError as e:
+            return telegraph_page['url']
+        except TelegraphError as e:
             e_msg = str(e)
             if e_msg.startswith('FLOOD_WAIT_'):  # exceed flood control
                 retry_after = int(e_msg.split('_')[-1])
@@ -389,7 +473,7 @@ class TelegraphIfy:
                 self.retries += 1
                 rets = await asyncio.gather(telegraph_account.flood_wait(retry_after), self.telegraph_ify())
 
-                return rets[0]
+                return rets[1]  # rets[0] is the result of flood_wait()
             raise e
         except (TimeoutError, asyncio.TimeoutError) as e:
             raise e  # aiohttp_retry will retry automatically, so it means too many retries if caught

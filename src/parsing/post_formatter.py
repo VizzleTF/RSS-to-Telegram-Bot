@@ -19,7 +19,6 @@ from typing import Union, Optional
 from typing_extensions import Final
 
 import asyncio
-from aiographfix.utils import exceptions
 from aiohttp import ClientError
 from rapidfuzz import fuzz
 
@@ -562,7 +561,7 @@ class PostFormatter:
                     dup_medium.chosen_url = enclosure.url
                     continue
                 if not utils.isAbsoluteHttpLink(enclosure.url):
-                    if parsed.parser.soup.findAll('a', href=enclosure.url):
+                    if parsed.parser.soup.find_all('a', href=enclosure.url):
                         continue  # the link is not an HTTP link and is already appearing in the post
                     else:
                         medium = File(enclosure.url)
@@ -600,7 +599,7 @@ class PostFormatter:
                                                             author=self.author,
                                                             feed_link=self.feed_link).telegraph_ify()
             return self.telegraph_link
-        except exceptions.TelegraphError as e:
+        except tgraph.TelegraphError as e:
             if str(e) == 'CONTENT_TOO_BIG':
                 logger.debug(f'Content too big, send a pure link message instead: {self.link}')
             else:

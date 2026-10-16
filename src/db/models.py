@@ -45,7 +45,7 @@ class User(Model, Base):
     Stores users, their info and their default feed options.
     """
 
-    id = fields.BigIntField(pk=True, description="Telegram user id, 8Bytes")
+    id = fields.BigIntField(primary_key=True, description="Telegram user id, 8Bytes")
     state = fields.SmallIntField(
         default=0,
         description="User state: "
@@ -91,7 +91,7 @@ class Feed(Model, Base):
     Stores feeds and their info.
     """
 
-    id = fields.IntField(pk=True)
+    id = fields.IntField(primary_key=True)
     state = fields.SmallIntField(
         default=1,
         description="Feed state: 0=deactivated, 1=activated",
@@ -146,7 +146,7 @@ class Sub(Model, Base):
     Stores subscriptions (who subscribed which feed) and their options, many to many relation.
     """
 
-    id = fields.IntField(pk=True)
+    id = fields.IntField(primary_key=True)
     state = fields.SmallIntField(
         default=1,
         description="Sub state: 0=deactivated, 1=activated",
@@ -235,7 +235,7 @@ class Option(Model, Base):
     Stores options set by admins.
     """
 
-    id = fields.IntField(pk=True)
+    id = fields.IntField(primary_key=True)
     key = fields.CharField(max_length=255, unique=True)  # will also be indexed
     value = fields.TextField(null=True)
 

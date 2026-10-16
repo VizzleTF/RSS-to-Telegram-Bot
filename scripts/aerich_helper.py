@@ -24,6 +24,8 @@ import importlib.util
 import inspect
 import logging
 import sys
+import types
+import typing
 from enum import Enum
 from pathlib import Path
 from tortoise import run_async
@@ -76,10 +78,13 @@ class MigrationHelper:
         sub_parsers = arg_parser.add_subparsers(dest='command', required=True)
         for command, func in cls.commands_registered.items():
             command_arguments: list[dict] = []
-            for param in inspect.signature(func).parameters.values():
+            # aerich>=0.9 uses string annotations (PEP 563), evaluate them
+            for param in inspect.signature(func, eval_str=True).parameters.values():
                 if param.name == 'self':
                     continue
                 param_type = param.annotation
+                if isinstance(param_type, types.UnionType):  # e.g. `str | None`
+                    param_type = next(t for t in typing.get_args(param_type) if t is not type(None))
                 param_type_helper = param_type
                 if param_type is bool:
                     param_type_helper = bool_helper
@@ -120,7 +125,7 @@ class MigrationHelper:
             "connections": {"default": db_url},
             "apps": {
                 "models": {
-                    "models": ["aerich.models", models],
+                    "models": ["aerich.models", _models_module_name],  # tortoise>=1.0 accepts only module names
                     "default_connection": "default"
                 },
             },

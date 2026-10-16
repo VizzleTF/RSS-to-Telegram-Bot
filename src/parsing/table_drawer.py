@@ -139,7 +139,7 @@ def _convert_table_to_png(table_html: str) -> Optional[bytes]:
                 }
                 for xy, cell in cell_d.items():
                     cell.set_height(row_heights[xy[0]])
-                fig.set_constrained_layout(True)
+                fig.set_layout_engine('constrained')
                 ax.axis('off')
                 plt_buffer = BytesIO()
                 fig.savefig(plt_buffer, format='png', dpi=200)

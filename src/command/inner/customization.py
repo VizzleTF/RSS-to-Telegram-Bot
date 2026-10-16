@@ -21,7 +21,7 @@ from itertools import chain
 from typing import Optional, Union
 
 from telethon import Button
-from telethon.tl.types import KeyboardButtonCallback
+from telethon.tl.types import KeyboardInlineButton
 
 from ... import db, env
 from ...i18n import i18n
@@ -90,7 +90,7 @@ async def get_customization_buttons(
     lang: Optional[str] = None,
     page: Optional[int] = None,
     tail: str = "",
-) -> tuple[tuple[KeyboardButtonCallback, ...], ...]:
+) -> tuple[tuple[KeyboardInlineButton, ...], ...]:
     page = page or 1
     is_user = isinstance(sub_or_user, db.User)
     if is_user:
@@ -387,7 +387,7 @@ async def get_set_interval_buttons(
     lang: Optional[str] = None,
     page: Optional[int] = None,
     tail: str = "",
-) -> tuple[tuple[KeyboardButtonCallback, ...], ...]:
+) -> tuple[tuple[KeyboardInlineButton, ...], ...]:
     is_user = isinstance(sub_or_user, db.User)
     page = page or 1
 
@@ -487,7 +487,7 @@ async def get_set_length_limit_buttons(
     lang: Optional[str] = None,
     page: Optional[int] = None,
     tail: str = "",
-) -> tuple[tuple[KeyboardButtonCallback, ...], ...]:
+) -> tuple[tuple[KeyboardInlineButton, ...], ...]:
     is_user = isinstance(sub_or_user, db.User)
     page = page or 1
 

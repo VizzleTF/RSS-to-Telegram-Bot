@@ -1049,7 +1049,7 @@ async def send_success_and_failure_msg(
 
 def get_group_migration_help_msg(
     lang: Optional[str] = None,
-) -> tuple[str, tuple[tuple[types.KeyboardButtonCallback, ...], ...]]:
+) -> tuple[str, tuple[tuple[types.KeyboardInlineButton, ...], ...]]:
     msg = i18n[lang]["group_upgrade_needed_prompt"]
     buttons, _ = inner.utils.get_lang_buttons(
         callback="get_group_migration_help", current_lang=lang

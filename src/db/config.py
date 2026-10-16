@@ -28,4 +28,7 @@ TORTOISE_ORM = {
             "default_connection": "default",
         },
     },
+    # Datetimes are always aware UTC (as with tortoise<1.0); use_tz=False would make them naive on read.
+    "use_tz": True,
+    "timezone": "UTC",
 }

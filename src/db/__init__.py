@@ -57,7 +57,7 @@ assert all(path.is_dir() for path in __MIGRATIONS_DIRS.values())
 
 async def __upgrade_migrations_in_db():
     aerich_version = aerich.version.__version__
-    if int(aerich_version[0]) == 0 and int(aerich_version[2]) < 7:
+    if tuple(map(int, aerich_version.split('.')[:2])) < (0, 7):
         logger.critical(f'UNSUPPORTED AERICH VERSION: {aerich_version}, PLEASE UPGRADE TO >=0.7.0')
         exit(1)
 
@@ -97,7 +97,9 @@ async def init():
         location=str(__MIGRATIONS_DIRS[DB_TYPE]),
     )
 
-    # await Tortoise.init(config=config.TORTOISE_ORM)
+    # Tortoise>=1.0 keeps its state in a contextvar of the current task; the global fallback makes the
+    # connections visible to all other tasks (monitor, handlers). aerich reuses this init if already done.
+    await Tortoise.init(config=config.TORTOISE_ORM, _enable_global_fallback=True)
     await aerich_command.init()
     await __upgrade_migrations_in_db()
     try:
