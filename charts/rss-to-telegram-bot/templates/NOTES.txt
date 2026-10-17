@@ -16,4 +16,4 @@ Settings come from Secret "{{ .Values.existingSecret }}". After you change it, r
 WARNING: persistence is off. The SQLite database and the Telegram session are lost on every restart.
 {{- end }}
 
-Docs: https://github.com/VizzleTF/RSS-to-Telegram-Bot-2
+Docs: https://github.com/VizzleTF/rss-to-telegram-bot

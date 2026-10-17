@@ -128,4 +128,4 @@ def test_metrics(get, run, database, monkeypatch):
 def test_other_paths_redirect_to_the_fork(get):
     status, headers, _ = get('/whatever')
     assert status == 302
-    assert headers['Location'] == 'https://github.com/VizzleTF/RSS-to-Telegram-Bot-2'
+    assert headers['Location'] == 'https://github.com/VizzleTF/rss-to-telegram-bot'

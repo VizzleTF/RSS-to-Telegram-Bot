@@ -13,7 +13,7 @@ By default only `MANAGER` can use the bot. To open it to everyone, tap 🛠 Admi
 
 ## Docker Compose
 
-The image is `ghcr.io/vizzletf/rss-to-telegram-bot-2`. Tags: `latest` and `X.Y.Z` for releases, `dev` for the development branch, `sha-<commit>` for every build.
+The image is `ghcr.io/vizzletf/rss-to-telegram-bot`. Tags: `latest` and `X.Y.Z` for releases, `main` for the latest `main` branch build, `sha-<commit>` for every build.
 
 ### Install
 
@@ -216,8 +216,8 @@ The subscription and feed counts are cached for 30 s.
 Release images and charts are signed with [cosign](https://docs.sigstore.dev/) keyless signing:
 
 ```sh
-cosign verify ghcr.io/vizzletf/rss-to-telegram-bot-2:latest \
-  --certificate-identity-regexp '^https://github.com/VizzleTF/RSS-to-Telegram-Bot-2/' \
+cosign verify ghcr.io/vizzletf/rss-to-telegram-bot:latest \
+  --certificate-identity-regexp '^https://github.com/VizzleTF/rss-to-telegram-bot/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
@@ -226,8 +226,8 @@ cosign verify ghcr.io/vizzletf/rss-to-telegram-bot-2:latest \
 You need Python 3.14. To render tables as images (`TABLE_TO_IMAGE=1`), install a CJK font, for example `sudo apt install fonts-wqy-microhei` on Debian or Ubuntu.
 
 ```sh
-git clone https://github.com/VizzleTF/RSS-to-Telegram-Bot-2.git
-cd RSS-to-Telegram-Bot-2
+git clone https://github.com/VizzleTF/rss-to-telegram-bot.git
+cd rss-to-telegram-bot
 python3.14 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.sample .env  # then fill in TOKEN and MANAGER

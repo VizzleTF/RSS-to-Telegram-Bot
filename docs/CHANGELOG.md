@@ -2,7 +2,7 @@
 
 ## v3.0.0 (2026-10-17): Button menu, personal bot, safer runtime
 
-The first release of the fork maintained by [VizzleTF](https://github.com/VizzleTF/RSS-to-Telegram-Bot-2), based on v2.10.0 of [RSS to Telegram Bot by Rongronggg9](https://github.com/Rongronggg9/RSS-to-Telegram-Bot). Read [Upgrade to 3.0](deployment-guide.md#upgrade-to-30) before you update.
+The first release of the fork maintained by [VizzleTF](https://github.com/VizzleTF/rss-to-telegram-bot), based on v2.10.0 of [RSS to Telegram Bot by Rongronggg9](https://github.com/Rongronggg9/RSS-to-Telegram-Bot). Read [Upgrade to 3.0](deployment-guide.md#upgrade-to-30) before you update.
 
 ### Breaking changes
 
@@ -11,7 +11,7 @@ The first release of the fork maintained by [VizzleTF](https://github.com/Vizzle
 - **Feeds on private addresses are blocked.** Allow them with `NETWORK_ALLOWLIST` or `ALLOW_PRIVATE_NETWORKS=1`. This covers a local RSSHub, a self-hosted `IMG_RELAY_SERVER` or `IMAGES_WESERV_NL` and DNS servers that answer with fake IPs. See [Private networks](advanced-settings.md#private-networks).
 - **Subscriptions that required a topic but had none are paused** by migration 6. They received nothing before either. The "require topic" option is removed.
 - **Environment variables win over `.env` files.** The log names the keys it ignores in a `.env` file.
-- **New image `ghcr.io/vizzletf/rss-to-telegram-bot-2`.** It runs as uid 1000 with a read-only root file system, so old data needs `chown -R 1000:1000 config`. Running from source needs Python 3.14.
+- **New image `ghcr.io/vizzletf/rss-to-telegram-bot`.** It runs as uid 1000 with a read-only root file system, so old data needs `chown -R 1000:1000 config`. Running from source needs Python 3.14.
 - **One bot per config folder.** A second instance on the same folder exits with code 1.
 - **The bot sets its own profile.** On first start, and again whenever its profile or command lists change, it sets the About text, the description and the default admin rights, overwriting what you set in BotFather.
 - **`SIGTERM` exits with code 0**, it was 143.

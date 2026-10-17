@@ -1,8 +1,8 @@
 # Quickstart: put TOKEN and MANAGER into .env next to this file, then run `docker compose up -d`.
-# All settings: https://github.com/VizzleTF/RSS-to-Telegram-Bot-2/blob/dev/docs/advanced-settings.md
+# All settings: https://github.com/VizzleTF/rss-to-telegram-bot/blob/main/docs/advanced-settings.md
 services:
   rsstt:
-    image: ghcr.io/vizzletf/rss-to-telegram-bot-2:latest  # or :dev for the development branch
+    image: ghcr.io/vizzletf/rss-to-telegram-bot:latest  # or :main for the latest main branch build
     restart: unless-stopped
     # On stop the bot finishes pending sends (up to 5 s) and force-quits after 25 s; Docker's default is 10 s.
     stop_grace_period: 30s

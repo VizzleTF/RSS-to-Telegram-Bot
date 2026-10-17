@@ -2,7 +2,7 @@
 # replica with the Recreate strategy. There is no replicaCount on purpose.
 
 image:
-  repository: ghcr.io/vizzletf/rss-to-telegram-bot-2
+  repository: ghcr.io/vizzletf/rss-to-telegram-bot
   # Empty means the chart's appVersion.
   tag: ""
   # Optional, e.g. "sha256:...". When set, the image is pulled by digest.

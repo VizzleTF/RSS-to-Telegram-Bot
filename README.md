@@ -36,7 +36,7 @@ You need two values for any install:
 
    ```sh
    mkdir -p rsstt/config && cd rsstt
-   curl -fsSLO https://raw.githubusercontent.com/VizzleTF/RSS-to-Telegram-Bot-2/dev/compose.yaml
+   curl -fsSLO https://raw.githubusercontent.com/VizzleTF/rss-to-telegram-bot/main/compose.yaml
    ```
 
 2. Put your values into `.env`:
